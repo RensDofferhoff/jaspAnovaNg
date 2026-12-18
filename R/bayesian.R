@@ -158,7 +158,8 @@ AnovaRepeatedMeasuresBayesianOptions <- .banova_shared_option_defs("rm")
     ok <- ok & is.finite(df[[cv]])
   }
   for (fv in all_facs) {
-    df[[fv]] <- as.factor(df[[fv]])
+    lvls <- jaspNg::jasp_factor_levels(df[[fv]], observed_only = TRUE)
+    df[[fv]] <- factor(as.character(df[[fv]]), levels = lvls)
     ok <- ok & !is.na(df[[fv]])
   }
   df <- droplevels(df[ok, , drop = FALSE])
@@ -214,6 +215,15 @@ AnovaRepeatedMeasuresBayesianOptions <- .banova_shared_option_defs("rm")
       sv <- unname(n2s[v]); sv[!is.na(sv)]
     }))
   }
+  smi_parsed <- .parse_model_terms(opts$single_model_terms)
+  smi_safe <- character(0)
+  for (tm in smi_parsed) {
+    sv <- unname(n2s[tm$components])
+    sv <- sv[!is.na(sv)]
+    if (length(sv) > 0L) smi_safe <- c(smi_safe, paste(sv, collapse = ":"))
+  }
+  opts_mod$.smi_terms_safe <- unique(smi_safe)
+  opts_mod$.cov_safe <- unname(n2s[covs])
 
   .run_banova_core(
     report = report,
@@ -277,11 +287,18 @@ AnovaRepeatedMeasuresBayesian <- jaspNg::jasp_analysis(
 
   req_cols <- unique(c(rm_cells, opts$between_subject_factors, opts$covariates))
   wide_df <- data$select(req_cols)$to_data_frame()
+  raw_rids <- tryCatch(as.integer(data$row_ids()), error = function(e) seq_len(nrow(wide_df)))
   ok <- rep(TRUE, nrow(wide_df))
   for (cc in rm_cells) { wide_df[[cc]] <- as.numeric(wide_df[[cc]]); ok <- ok & is.finite(wide_df[[cc]]) }
   for (cv in opts$covariates) { wide_df[[cv]] <- as.numeric(wide_df[[cv]]); ok <- ok & is.finite(wide_df[[cv]]) }
-  for (bf in opts$between_subject_factors) { wide_df[[bf]] <- as.factor(wide_df[[bf]]); ok <- ok & !is.na(wide_df[[bf]]) }
+  for (bf in opts$between_subject_factors) {
+    lvls <- jaspNg::jasp_factor_levels(wide_df[[bf]], observed_only = TRUE)
+    wide_df[[bf]] <- factor(as.character(wide_df[[bf]]), levels = lvls)
+    ok <- ok & !is.na(wide_df[[bf]])
+  }
   wide_df <- droplevels(wide_df[ok, , drop = FALSE])
+  wide_rids <- raw_rids[ok]
+  long_rids <- rep(as.integer(wide_rids), times = length(rm_cells))
   if (nrow(wide_df) < 3L) {
     jaspNg::jasp_validation_error("Not enough complete subjects for Bayesian Repeated Measures ANOVA.")
   }
@@ -334,6 +351,15 @@ AnovaRepeatedMeasuresBayesian <- jaspNg::jasp_analysis(
       sv <- unname(n2s[v]); sv[!is.na(sv)]
     }))
   }
+  smi_parsed <- .parse_model_terms(opts$single_model_terms)
+  smi_safe <- character(0)
+  for (tm in smi_parsed) {
+    sv <- unname(n2s[tm$components])
+    sv <- sv[!is.na(sv)]
+    if (length(sv) > 0L) smi_safe <- c(smi_safe, paste(sv, collapse = ":"))
+  }
+  opts_mod$.smi_terms_safe <- unique(smi_safe)
+  opts_mod$.cov_safe <- unname(rm_info$cv_safe)
 
   y_lbl <- if (nzchar(opts$descriptive_plot_y_axis_label)) opts$descriptive_plot_y_axis_label else "Dependent"
   .run_banova_core(
@@ -349,6 +375,6 @@ AnovaRepeatedMeasuresBayesian <- jaspNg::jasp_analysis(
     safe_display_fn = safe_display_fn,
     analysis_type = "RM-ANOVA",
     opts = opts_mod,
-    rids = NULL
+    rids = long_rids
   )
 }

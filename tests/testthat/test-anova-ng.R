@@ -375,7 +375,7 @@ test_that("Layer 3: QML envelopes, encoded display names, plots, export columns,
   )
   out_enc <- jaspNg::jasp_run_analysis(jaspAnovaNg::Anova, enc$dataset, qml_opts, cache = cas, cas_threshold_ms = 0)
   jaspNg::expect_valid_document(out_enc$document)
-  jaspNg::expect_no_leaked_tokens(out_enc$document)
+  jaspNg::expect_no_leaked_tokens(out_enc$document, check_ids = TRUE)
 
   # Numeric-level factor post-hoc labels must be clean ("0", "1", "0, control", ...), never prefixed with encoded tokens
   ph_main <- Filter(function(n) identical(n$type, "table") && grepl("^Post Hoc Comparisons - contBinom$", n$title), out_enc$document$nodes)
@@ -432,4 +432,285 @@ test_that("Layer 3: QML envelopes, encoded display names, plots, export columns,
   jaspNg::expect_valid_document(r_warm$document)
   # All 4 lmBF models + posterior sample step hit CAS!
   expect_gte(r_warm$stats$hits, 5L)
+})
+
+test_that("Layer 4: Wave 2B P0 & P1 regression coverage across Classical, RM, and Bayesian ANOVA", {
+  td <- tempfile("jasp_anova_l4_")
+  dir.create(td)
+  on.exit(unlink(td, recursive = TRUE), add = TRUE)
+
+  # 1. [Anova-R-P0-1, P1-1, P1-2, P1-4, P1-5c] Dunn's Post Hoc, KW 4 bootstrap CIs,
+  #    Contrast & Post-Hoc Cohen's d CIs, Marginal Means df, Bar Plot (± 1 SE)
+  set.seed(2026)
+  df_fac <- data.frame(
+    score = c(
+      rnorm(12, 10, 2.0), rnorm(12, 14, 2.0), rnorm(12, 18, 2.0),
+      rnorm(12, 12, 2.0), rnorm(12, 16, 2.0), rnorm(12, 20, 2.0)
+    ),
+    dose = factor(rep(rep(c("Placebo", "Low", "High"), each = 12L), times = 2L),
+                  levels = c("Placebo", "Low", "High")),
+    sex  = factor(rep(c("Male", "Female"), each = 36L), levels = c("Male", "Female")),
+    stringsAsFactors = FALSE
+  )
+  ds_fac <- jaspNg::jasp_dataset_from_df(df_fac, file.path(td, "fac.arrow"))
+
+  res_cl <- jaspNg::jasp_test_run(jaspAnovaNg::Anova, ds_fac, list(
+    dependent = "score",
+    fixedFactors = list("dose", "sex"),
+    contrasts = list(list(variable = "dose", contrast = "Helmert")),
+    contrastCi = TRUE,
+    contrastEffectSize = TRUE,
+    postHocTerms = list("dose"),
+    postHocTypeStandard = TRUE,
+    postHocTypeStandardEffectSize = TRUE,
+    postHocCorrectionTukey = TRUE,
+    postHocCorrectionHolm = TRUE,
+    postHocCi = TRUE,
+    postHocTypeDunn = TRUE,
+    marginalMeanTerms = list("dose"),
+    marginalMeanComparedToZero = TRUE,
+    kruskalWallisFactors = list("dose"),
+    kruskalEffectSizeEstimates = TRUE,
+    kruskalEpsilon = TRUE,
+    kruskalEta = TRUE,
+    kruskalCiLevel = 0.95,
+    barPlotHorizontalAxis = "dose",
+    barPlotErrorBars = TRUE,
+    barPlotErrorBarType = "se"
+  ))
+  jaspNg::expect_valid_document(res_cl$document)
+
+  # KW 10 cols with Rank ε² / Rank η² + 4 bootstrap CI cols
+  kw_t <- res_cl$table("kruskal")
+  kw_lbls <- vapply(kw_t$columns, `[[`, character(1L), "label")
+  expect_equal(length(kw_t$columns), 10L)
+  expect_true(all(c("Rank \u03B5\u00B2", "Rank \u03B7\u00B2") %in% kw_lbls))
+  kw_r <- kw_t$rows[[1L]]
+  expect_true(kw_r$lower_epsi_ci >= 0 && kw_r$lower_epsi_ci <= kw_r$epsilon_sq && kw_r$epsilon_sq <= kw_r$upper_epsi_ci)
+  expect_true(kw_r$lower_eta_ci >= 0 && kw_r$lower_eta_ci <= kw_r$eta_sq && kw_r$eta_sq <= kw_r$upper_eta_ci)
+
+  # Dunn's Post Hoc (8 cols: Comparison, z, Wᵢ, Wⱼ, r_rb, p, p_bonf, p_holm)
+  dunn_t <- res_cl$table("dunn/dose")
+  expect_equal(dunn_t$title, "Dunn's Post Hoc Comparisons - dose")
+  expect_equal(length(dunn_t$columns), 8L)
+  expect_equal(length(dunn_t$rows), 3L)
+  expect_identical(dunn_t$rows[[1L]]$comparison, "Placebo - Low")
+  expect_equal(dunn_t$rows[[1L]]$p_bonf, min(1.0, dunn_t$rows[[1L]]$p * 3), tolerance = 1e-12)
+  expect_true(all(abs(vapply(dunn_t$rows, `[[`, numeric(1L), "rbs")) <= 1.0))
+  expect_true(any(grepl("Mann-Whitney", vapply(dunn_t$footnotes, `[[`, character(1L), "text"))))
+
+  # Contrast Cohen's d CIs (11 cols) + Post-Hoc Cohen's d CIs (13 cols)
+  con_t <- res_cl$table("contrasts/Helmert_dose")
+  expect_equal(length(con_t$columns), 11L)
+  expect_true(con_t$rows[[1L]]$cohen_d_lo < con_t$rows[[1L]]$cohen_d && con_t$rows[[1L]]$cohen_d < con_t$rows[[1L]]$cohen_d_hi)
+  ph_t <- res_cl$table("posthoc/dose")
+  expect_equal(length(ph_t$columns), 13L)
+  expect_true(ph_t$rows[[1L]]$cohen_d_lo < ph_t$rows[[1L]]$cohen_d && ph_t$rows[[1L]]$cohen_d < ph_t$rows[[1L]]$cohen_d_hi)
+
+  # Marginal Means includes df (8 cols)
+  mm_t <- res_cl$table("marginal_means/dose")
+  expect_equal(length(mm_t$columns), 8L)
+  expect_equal(mm_t$rows[[1L]]$df, 66.0, tolerance = 1e-12)
+
+  # Bar Plot y-axis title includes (± 1 SE)
+  bar_p <- Filter(function(n) identical(n$type, "plot") && identical(n$id, "plots/bar"), res_cl$document$nodes)[[1L]]
+  bar_json <- jsonlite::toJSON(bar_p$spec, auto_unbox = TRUE)
+  expect_true(grepl("\u00B1 1 SE", bar_json, fixed = TRUE))
+
+  # 2. [Anova-R-P1-3, P1-4, P1-5b] RM-ANOVA: no spurious Between-Subjects covariate effect sizes,
+  #    Polynomial Contrast CIs, Conover r_rb/title/3 footnotes, Marginal Means df, RM Q-Q jasp_select
+  set.seed(77)
+  n_subj <- 30L
+  base_v <- rnorm(n_subj, 50, 10)
+  subj_eff <- rnorm(n_subj, 0, 2)
+  df_rm <- data.frame(
+    M1 = 10 + 0.1 * base_v + subj_eff + rnorm(n_subj, 0, 1),
+    M2 = 13 + 0.1 * base_v + subj_eff + rnorm(n_subj, 0, 1),
+    M3 = 17 + 0.1 * base_v + subj_eff + rnorm(n_subj, 0, 1),
+    baseline = base_v,
+    arm = factor(rep(c("Sham", "Active"), each = n_subj / 2L), levels = c("Sham", "Active")),
+    stringsAsFactors = FALSE
+  )
+  ds_rm <- jaspNg::jasp_dataset_from_df(df_rm, file.path(td, "rm.arrow"))
+
+  res_rm <- jaspNg::jasp_test_run(jaspAnovaNg::AnovaRepeatedMeasures, ds_rm, list(
+    repeatedMeasuresFactors = list(list(name = "Session", levels = list("M1", "M2", "M3"))),
+    repeatedMeasuresCells = list("M1", "M2", "M3"),
+    covariates = list("baseline"),
+    effectSizeEstimates = TRUE,
+    effectSizeEtaSquared = TRUE,
+    effectSizePartialEtaSquared = TRUE,
+    effectSizeGenEtaSquared = TRUE,
+    effectSizeOmegaSquared = TRUE,
+    contrasts = list(list(variable = "Session", contrast = "polynomial")),
+    contrastCi = TRUE,
+    marginalMeanTerms = list("Session"),
+    marginalMeanComparedToZero = TRUE,
+    friedmanWithinFactor = list("Session"),
+    conoverTest = TRUE,
+    qqPlot = TRUE
+  ))
+  jaspNg::expect_valid_document(res_rm$document)
+
+  expect_equal(length(res_rm$table("between")$columns), 6L)
+  poly_t <- res_rm$table("contrasts/polynomial_RMF1")
+  expect_equal(length(poly_t$columns), 8L)
+  expect_true(poly_t$rows[[1L]]$ci_lo < poly_t$rows[[1L]]$estimate && poly_t$rows[[1L]]$estimate < poly_t$rows[[1L]]$ci_hi)
+
+  conov_t <- res_rm$table("conover")
+  expect_equal(conov_t$title, "Conover's Post Hoc Comparisons - Session")
+  expect_equal(length(conov_t$columns), 10L)
+  expect_true(all(abs(vapply(conov_t$rows, `[[`, numeric(1L), "rbs")) <= 1.0))
+  expect_equal(length(conov_t$footnotes), 3L)
+
+  rm_mm_t <- res_rm$table("marginal_means/RMF1")
+  expect_equal(length(rm_mm_t$columns), 8L)
+  expect_equal(rm_mm_t$rows[[1L]]$df, n_subj - 2L, tolerance = 1e-12)
+
+  rm_qq <- Filter(function(n) identical(n$type, "plot") && identical(n$id, "plots/qq"), res_rm$document$nodes)[[1L]]
+  expect_true(grepl("jasp_select", jsonlite::toJSON(rm_qq$spec, auto_unbox = TRUE), fixed = TRUE))
+
+  # 3. [Anova-R-P0-2, P0-3, P0-4, P0-5a, P1-5a,b] Bayesian ANCOVA SMI + BF01 Post-Hoc Odds +
+  #    BMA Posterior Summary + 4 Grouped Posterior Plots + Bounded R² KDE + Q-Q CrI
+  df_ban <- df_fac
+  df_ban$cov1 <- rnorm(nrow(df_ban), 0, 2)
+  df_ban$score <- df_ban$score + 0.8 * df_ban$cov1
+  ds_ban <- jaspNg::jasp_dataset_from_df(df_ban, file.path(td, "ban.arrow"))
+
+  res_ban <- jaspNg::jasp_test_run(jaspAnovaNg::AncovaBayesian, ds_ban, list(
+    dependent = "score",
+    fixedFactors = list("dose", "sex"),
+    covariates = list("cov1"),
+    bayesFactorType = "BF01",
+    samplingMethodNumericAccuracy = "manual",
+    samplesNumericAccuracy = 500L,
+    samplingMethodMCMC = "manual",
+    samplesMCMC = 400L,
+    setSeed = TRUE,
+    seed = 1L,
+    effects = TRUE,
+    posteriorEstimates = TRUE,
+    criTable = TRUE,
+    modelAveragedPosteriorPlot = TRUE,
+    groupPosterior = "grouped",
+    rsqPlot = TRUE,
+    qqPlot = TRUE,
+    singleModelTerms = list(
+      list(components = list("dose")),
+      list(components = list("cov1"))
+    ),
+    singleModelEstimates = TRUE,
+    singleModelCriTable = TRUE,
+    singleModelPosteriorPlot = TRUE,
+    singleModelRsqPlot = TRUE,
+    singleModelQqPlot = TRUE,
+    postHocTerms = list("dose"),
+    postHocNullControl = TRUE
+  ))
+  jaspNg::expect_valid_document(res_ban$document)
+
+  # BF01 Prior Odds = 1 / ((1 - 0.5^(2/3)) / 0.5^(2/3)) = 1.702414..., post_odds = prior_odds * bf
+  bph <- res_ban$table("posthoc/FAC1")
+  want_po_bf01 <- 1.0 / ((1 - 0.5^(2 / 3)) / 0.5^(2 / 3))
+  expect_equal(bph$rows[[1L]]$prior_odds, want_po_bf01, tolerance = 1e-8)
+  for (r in bph$rows) {
+    expect_equal(r$post_odds, r$prior_odds * r$bf, tolerance = 1e-8)
+  }
+
+  # BMA Posterior Summary includes all 13 fixed rows (Intercept + 3 dose + 2 sex + 6 dose*sex + 1 cov1)
+  bma_pe <- res_ban$table("posterior_estimates")
+  expect_equal(length(bma_pe$rows), 13L)
+  expect_identical(bma_pe$rows[[1L]]$variable, "Intercept")
+  expect_true(any(vapply(bma_pe$rows, `[[`, character(1L), "variable") == "dose \u273B sex"))
+  expect_true(any(vapply(bma_pe$rows, `[[`, character(1L), "variable") == "cov1"))
+  expect_false(any(grepl("^FAC|^COV|^mu$", vapply(bma_pe$rows, `[[`, character(1L), "variable"))))
+
+  # Single Model Inference tables & plots
+  smi_pe <- res_ban$table("single_model/posterior_estimates")
+  expect_equal(length(smi_pe$rows), 5L)
+  expect_identical(vapply(smi_pe$rows, `[[`, character(1L), "variable"),
+                   c("Intercept", "dose", "dose", "dose", "cov1"))
+  expect_identical(vapply(smi_pe$rows, `[[`, character(1L), "level"),
+                   c("", "Placebo", "Low", "High", ""))
+  smi_r2 <- res_ban$table("single_model/rsq")$rows[[1L]]
+  expect_true(smi_r2$ci_lo >= 0 && smi_r2$ci_lo < smi_r2$mean && smi_r2$mean < smi_r2$ci_hi && smi_r2$ci_hi <= 1)
+
+  all_plots <- Filter(function(n) identical(n$type, "plot"), res_ban$document$nodes)
+  p_ids <- vapply(all_plots, `[[`, character(1L), "id")
+  expect_equal(sum(grepl("^plots/posterior/", p_ids)), 5L)
+  expect_equal(sum(grepl("^plots/single_model_posterior/", p_ids)), 3L)
+  expect_true(all(c("plots/rsq", "plots/qq", "plots/single_model_rsq", "plots/single_model_qq") %in% p_ids))
+  expect_false(any(grepl(":", p_ids, fixed = TRUE)))
+
+  # Bounded Posterior R² KDE: no x=0 boundary spike and zoomed domain
+  r2_pl <- Filter(function(n) identical(n$id, "plots/rsq"), all_plots)[[1L]]
+  r2_vals <- r2_pl$spec$layer[[1L]]$data$values
+  expect_true(min(r2_vals$x) >= 0 && max(r2_vals$x) <= 1)
+  if (r2_vals$x[1L] <= 1e-6) expect_equal(r2_vals$density[1L], 0.0)
+
+  # Bayesian Q-Q plot has CrI error bars (`rule`) + `jasp_select`
+  bqq_pl <- Filter(function(n) identical(n$id, "plots/qq"), all_plots)[[1L]]
+  bqq_marks <- vapply(bqq_pl$spec$layer, function(l) if (is.list(l$mark)) l$mark$type else as.character(l$mark), character(1L))
+  expect_true(all(c("rule", "line", "circle") %in% bqq_marks))
+  expect_true(grepl("jasp_select", jsonlite::toJSON(bqq_pl$spec, auto_unbox = TRUE), fixed = TRUE))
+
+  # 4. [Anova-R-P0-4, P0-5b, P1-5b] RM Bayesian under nullModelTop + D11 encoded names:
+  #    zero subject-* leakage, all fixed effects preserved, subject-level between-subject post-hoc
+  enc_rm_df <- data.frame(
+    `Time 1` = df_rm$M1,
+    `Time 2` = df_rm$M2,
+    `Time 3` = df_rm$M3,
+    `Arm (α/β)` = df_rm$arm,
+    `Baseline [μ]` = df_rm$baseline,
+    check.names = FALSE, stringsAsFactors = FALSE
+  )
+  enc_rm <- jaspNg::jasp_make_encoded_dataset(enc_rm_df, file.path(td, "enc_rm"))
+  tk <- enc_rm$display_to_token
+
+  res_brm <- jaspNg::jasp_test_run(jaspAnovaNg::AnovaRepeatedMeasuresBayesian, enc_rm$dataset, list(
+    repeatedMeasuresFactors = list(list(name = "Session", levels = list("M1", "M2", "M3"))),
+    repeatedMeasuresCells = list(tk[["Time 1"]], tk[["Time 2"]], tk[["Time 3"]]),
+    betweenSubjectFactors = list(tk[["Arm (α/β)"]]),
+    covariates = list(tk[["Baseline [μ]"]]),
+    modelTerms = list(
+      list(components = list("Session")),
+      list(components = list(tk[["Arm (α/β)"]])),
+      list(components = list(tk[["Baseline [μ]"]]))
+    ),
+    bayesFactorOrder = "nullModelTop",
+    bayesFactorType = "BF10",
+    samplingMethodNumericAccuracy = "manual",
+    samplesNumericAccuracy = 500L,
+    samplingMethodMCMC = "manual",
+    samplesMCMC = 400L,
+    setSeed = TRUE,
+    seed = 1L,
+    posteriorEstimates = TRUE,
+    criTable = TRUE,
+    qqPlot = TRUE,
+    postHocTerms = list("Session", tk[["Arm (α/β)"]])
+  ))
+  jaspNg::expect_valid_document(res_brm$document)
+  jaspNg::expect_no_leaked_tokens(res_brm$document, check_ids = TRUE)
+
+  brm_pe <- res_brm$table("posterior_estimates")
+  brm_vars <- vapply(brm_pe$rows, `[[`, character(1L), "variable")
+  expect_false(any(grepl("subject", brm_vars, ignore.case = TRUE)))
+  expect_equal(length(brm_pe$rows), 7L)
+  expect_identical(unique(brm_vars), c("Intercept", "Session", "Arm (\u03B1/\u03B2)", "Baseline [\u03BC]"))
+
+  # Subject-level between-subject post-hoc (exact match to ttestBF on subject means, NOT pseudoreplicated!)
+  subj_means <- rowMeans(df_rm[, c("M1", "M2", "M3")])
+  bf_subj_true <- exp(as.numeric(BayesFactor::ttestBF(
+    x = subj_means[df_rm$arm == "Sham"],
+    y = subj_means[df_rm$arm == "Active"],
+    paired = FALSE, rscale = 1 / sqrt(2)
+  )@bayesFactor[1L, "bf"]))
+  brm_ph_arm <- res_brm$table("posthoc/BSF1")$rows[[1L]]
+  expect_identical(brm_ph_arm$group_a, "Sham")
+  expect_identical(brm_ph_arm$group_b, "Active")
+  expect_equal(brm_ph_arm$bf, bf_subj_true, tolerance = 1e-6)
+
+  brm_qq <- Filter(function(n) identical(n$type, "plot") && identical(n$id, "plots/qq"), res_brm$document$nodes)[[1L]]
+  expect_true(grepl("jasp_select", jsonlite::toJSON(brm_qq$spec, auto_unbox = TRUE), fixed = TRUE))
 })

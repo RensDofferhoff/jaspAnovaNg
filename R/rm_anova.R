@@ -242,7 +242,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
            want_none, want_gg, want_hf, want_levene) {
     built <- .rm_fit_afex(long_df, within_safe_terms, between_safe_terms, sum_of_squares, pool_followup)
     fit <- built$fit
-    sm <- summary(fit)
+    sm <- suppressWarnings(summary(fit))
     uni <- as.data.frame(unclass(sm$univariate.tests))
     rownames(uni) <- trimws(rownames(uni))
 
@@ -591,6 +591,8 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
     }
 
     # Contrasts
+    rm_sigma <- tryCatch(sqrt(mean(stats::sigma(fit$lm)^2)), error = function(e) NA_real_)
+    rm_edf   <- tryCatch(stats::df.residual(fit$lm), error = function(e) NA_real_)
     c_out <- list()
     for (cs in contrasts_spec) {
       v <- cs$variable
@@ -603,6 +605,15 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
       clist <- lapply(seq_len(ncol(cmat)), function(j) as.numeric(cmat[, j]))
       names(clist) <- colnames(cmat)
       sm <- as.data.frame(summary(emmeans::contrast(em, method = clist), infer = c(TRUE, TRUE), level = c_ci_lvl))
+      es_df <- if (is.finite(rm_sigma) && rm_sigma > 0 && is.finite(rm_edf)) {
+        tryCatch(
+          as.data.frame(suppressMessages(emmeans::eff_size(
+            em, sigma = rm_sigma, edf = rm_edf,
+            method = .anova_normalize_contrast_coefs(clist), level = c_ci_lvl
+          ))),
+          error = function(e) NULL
+        )
+      } else NULL
       rows <- lapply(seq_len(nrow(sm)), function(r) {
         list(
           comparison = as.character(sm$contrast[r]),
@@ -612,7 +623,10 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
           t_ratio    = as.numeric(sm$t.ratio[r]),
           p          = as.numeric(sm$p.value[r]),
           ci_lo      = as.numeric(sm$lower.CL[r]),
-          ci_hi      = as.numeric(sm$upper.CL[r])
+          ci_hi      = as.numeric(sm$upper.CL[r]),
+          cohen_d    = if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$effect.size[r]) else NA_real_,
+          cohen_d_lo = if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$lower.CL[r]) else NA_real_,
+          cohen_d_hi = if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$upper.CL[r]) else NA_real_
         )
       })
       c_out[[length(c_out) + 1L]] <- list(variable = v, contrast = ct, rows = rows)
@@ -623,23 +637,25 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
 
 .rm_friedman_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(long_df, within_var, want_conover) {
+    lvls <- levels(long_df[[within_var]])
     # Aggregate across any other factors by subject x within_var
     agg <- stats::aggregate(dependent ~ subject + get(within_var), data = long_df, FUN = mean)
     names(agg)[2L] <- "wfac"
     mat <- stats::reshape(agg, idvar = "subject", timevar = "wfac", direction = "wide")
-    y_mat <- as.matrix(mat[, -1L, drop = FALSE])
+    want_cols <- paste0("dependent.", lvls)
+    col_ord <- if (all(want_cols %in% names(mat))) want_cols else setdiff(names(mat), "subject")
+    y_mat <- as.matrix(mat[, col_ord, drop = FALSE])
     ft <- stats::friedman.test(y_mat)
     n <- nrow(y_mat); k <- ncol(y_mat)
     kendall_w <- as.numeric(ft$statistic) / (n * (k - 1))
 
     conover_rows <- NULL
     if (isTRUE(want_conover) && k >= 2L) {
-      lvls <- levels(long_df[[within_var]])
       rmat <- t(apply(y_mat, 1L, rank))
       R_sum <- colSums(rmat)
       A <- sum(rmat^2)
       B <- sum(R_sum^2) / n
-      df_c <- (n - 1) * (k - 1)
+      df_c <- (n - 1L) * (k - 1L)
       se_c <- sqrt((2 * n * (A - B)) / df_c)
       conover_rows <- list()
       p_raw <- numeric(0)
@@ -647,20 +663,27 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
         for (j in (i + 1L):k) {
           t_val <- if (se_c > 0) abs(R_sum[i] - R_sum[j]) / se_c else NA_real_
           p_val <- if (is.finite(t_val)) 2 * stats::pt(t_val, df = df_c, lower.tail = FALSE) else NA_real_
+          y1 <- as.numeric(y_mat[, i])
+          y2 <- as.numeric(y_mat[, j])
+          w_stat <- suppressWarnings(stats::wilcox.test(y1, y2, paired = TRUE, conf.int = FALSE)$statistic)
+          nd <- sum((y1 - y2) != 0)
+          maxw <- (nd * (nd + 1)) / 2
+          rbs <- if (maxw > 0) as.numeric((w_stat / maxw) * 2 - 1) else NA_real_
           p_raw <- c(p_raw, p_val)
           conover_rows[[length(conover_rows) + 1L]] <- list(
             group_a = lvls[i], group_b = lvls[j],
-            t_stat = t_val, df = df_c,
-            w_i = R_sum[i], w_j = R_sum[j],
-            p = p_val
+            t_stat = as.numeric(t_val), df = as.integer(df_c),
+            w_i = as.numeric(R_sum[i]), w_j = as.numeric(R_sum[j]),
+            rbs = rbs,
+            p = as.numeric(p_val)
           )
         }
       }
       p_bonf <- stats::p.adjust(p_raw, method = "bonferroni")
       p_holm <- stats::p.adjust(p_raw, method = "holm")
       for (idx in seq_along(conover_rows)) {
-        conover_rows[[idx]]$p_bonf <- p_bonf[idx]
-        conover_rows[[idx]]$p_holm <- p_holm[idx]
+        conover_rows[[idx]]$p_bonf <- as.numeric(p_bonf[idx])
+        conover_rows[[idx]]$p_holm <- as.numeric(p_holm[idx])
       }
     }
 
@@ -698,6 +721,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
 
   req_cols <- unique(c(rm_cells, opts$between_subject_factors, opts$covariates))
   wide_df <- data$select(req_cols)$to_data_frame()
+  raw_rids <- tryCatch(as.integer(data$row_ids()), error = function(e) seq_len(nrow(wide_df)))
   ok <- rep(TRUE, nrow(wide_df))
   for (cc in rm_cells) {
     wide_df[[cc]] <- as.numeric(wide_df[[cc]])
@@ -712,6 +736,8 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     ok <- ok & !is.na(wide_df[[bf]])
   }
   wide_df <- droplevels(wide_df[ok, , drop = FALSE])
+  wide_rids <- raw_rids[ok]
+  long_rids <- rep(as.integer(wide_rids), times = length(rm_cells))
   if (nrow(wide_df) < 3L) {
     jaspNg::jasp_validation_error("Not enough complete subjects for Repeated Measures ANOVA.")
   }
@@ -797,7 +823,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     jaspNg::jasp_col("p", "p", "pvalue")
   )
   if (isTRUE(opts$vovk_sellke)) b_cols <- c(b_cols, list(jaspNg::jasp_col("mpr", "VS-MPR", "number")))
-  if (isTRUE(opts$effect_size_estimates) && length(opts$between_subject_factors) + length(opts$covariates) > 0L) {
+  if (isTRUE(opts$effect_size_estimates) && length(opts$between_subject_factors) > 0L) {
     if (isTRUE(opts$effect_size_eta_squared))         b_cols <- c(b_cols, list(jaspNg::jasp_col("eta", "\u03B7\u00B2", "number")))
     if (isTRUE(opts$effect_size_partial_eta_squared)) b_cols <- c(b_cols, list(jaspNg::jasp_col("partial_eta", "\u03B7\u00B2\u209A", "number")))
     if (isTRUE(opts$effect_size_general_eta_squared)) b_cols <- c(b_cols, list(jaspNg::jasp_col("gen_eta", "\u03B7\u00B2G", "number")))
@@ -909,7 +935,11 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
         )
       )
       if (isTRUE(opts$marginal_mean_compared_to_zero)) {
-        m_cols <- c(m_cols, list(jaspNg::jasp_col("t_ratio", "t", "number"), jaspNg::jasp_col("p", "p", "pvalue")))
+        m_cols <- c(m_cols, list(
+          jaspNg::jasp_col("t_ratio", "t", "number"),
+          jaspNg::jasp_col("df", "df", "number"),
+          jaspNg::jasp_col("p", "p", "pvalue")
+        ))
       }
       mk <- vapply(m_cols, `[[`, character(1L), "key")
       report$table(sprintf("marginal_means/%s", paste(item$vars, collapse = "_")),
@@ -947,20 +977,43 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
                    columns = p_cols, rows = lapply(item$rows, function(r) r[pk]))
     }
 
+    cpct <- as.integer(round(c_ci_lvl * 100))
     for (item in em_res$contrasts) {
       c_cols <- list(
         jaspNg::jasp_col("comparison", "Comparison", "string"),
-        jaspNg::jasp_col("estimate", "Estimate", "number"),
+        jaspNg::jasp_col("estimate", "Estimate", "number")
+      )
+      if (isTRUE(opts$contrast_ci)) {
+        ov_c <- sprintf("%d%% CI for Mean Difference", cpct)
+        c_cols <- c(c_cols, list(
+          jaspNg::jasp_col("ci_lo", "Lower", "number", overtitle = ov_c),
+          jaspNg::jasp_col("ci_hi", "Upper", "number", overtitle = ov_c)
+        ))
+      }
+      c_cols <- c(c_cols, list(
         jaspNg::jasp_col("se", "SE", "number"),
         jaspNg::jasp_col("df", "df", "number"),
         jaspNg::jasp_col("t_ratio", "t", "number"),
         jaspNg::jasp_col("p", "p", "pvalue")
-      )
+      ))
+      c_fns <- character(0)
+      if (isTRUE(opts$contrast_effect_size)) {
+        c_cols <- c(c_cols, list(jaspNg::jasp_col("cohen_d", "Cohen's d", "number")))
+        if (isTRUE(opts$contrast_ci)) {
+          ov_d <- sprintf("%d%% CI for Cohen's d", cpct)
+          c_cols <- c(c_cols, list(
+            jaspNg::jasp_col("cohen_d_lo", "Lower", "number", overtitle = ov_d),
+            jaspNg::jasp_col("cohen_d_hi", "Upper", "number", overtitle = ov_d)
+          ))
+        }
+        c_fns <- c(c_fns, "Cohen's d is based on contrast weights rescaled so that the absolute weights sum to 2; it is therefore not affected by the scale of the specified weights.")
+      }
       ck <- vapply(c_cols, `[[`, character(1L), "key")
       ct_title <- paste0(toupper(substr(item$contrast, 1L, 1L)), substring(item$contrast, 2L))
       report$table(sprintf("contrasts/%s_%s", item$contrast, item$variable),
                    sprintf("%s Contrast - %s", ct_title, safe_term_display(item$variable)),
-                   columns = c_cols, rows = lapply(item$rows, function(r) r[ck]))
+                   columns = c_cols, rows = lapply(item$rows, function(r) r[ck]),
+                   footnotes = .make_fn_a(c_fns))
     }
   }
 
@@ -969,6 +1022,11 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     fw_safe <- unname(n2s[opts$friedman_within_factor[1L]])
     if (!is.na(fw_safe) && fw_safe %in% names(long_df)) {
       fr <- .rm_friedman_step(long_df, fw_safe, isTRUE(opts$conover_test))
+      fw_disp <- safe_term_display(fw_safe)
+      fr_ignored <- if (length(opts$between_subject_factors) > 0L || length(opts$covariates) > 0L) {
+        "Tests are conducted over all subjects, without accounting for between subjects factors or covariates."
+      } else NULL
+      fr_fns <- c("Grouped by subject.", fr_ignored)
       report$table(
         "friedman", "Friedman Test",
         columns = list(
@@ -979,25 +1037,34 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
           jaspNg::jasp_col("kendall_w", "Kendall's W", "number")
         ),
         rows = list(list(
-          factor = safe_term_display(fw_safe),
+          factor = fw_disp,
           chi_sq = fr$chi_sq, df = fr$df, p = fr$p, kendall_w = fr$kendall_w
-        ))
+        )),
+        footnotes = .make_fn_a(fr_fns)
       )
       if (!is.null(fr$conover)) {
+        con_fns <- c(
+          "Grouped by subject.",
+          "Rank-biserial correlation based on individual signed-rank tests.",
+          fr_ignored
+        )
         report$table(
-          "conover", "Conover's Post Hoc Comparisons",
+          "conover",
+          sprintf("Conover's Post Hoc Comparisons - %s", fw_disp),
           columns = list(
             jaspNg::jasp_col("group_a", "", "string"),
             jaspNg::jasp_col("group_b", "", "string"),
             jaspNg::jasp_col("t_stat", "T-Stat", "number"),
             jaspNg::jasp_col("df", "df", "int"),
-            jaspNg::jasp_col("w_i", "W_i", "number"),
-            jaspNg::jasp_col("w_j", "W_j", "number"),
+            jaspNg::jasp_col("w_i", "W\u1d62", "number"),
+            jaspNg::jasp_col("w_j", "W\u2c7c", "number"),
+            jaspNg::jasp_col("rbs", "r_rb", "number"),
             jaspNg::jasp_col("p", "p", "pvalue"),
             jaspNg::jasp_col("p_bonf", "p_bonf", "pvalue"),
             jaspNg::jasp_col("p_holm", "p_holm", "pvalue")
           ),
-          rows = fr$conover
+          rows = fr$conover,
+          footnotes = .make_fn_a(con_fns)
         )
       }
     }
@@ -1017,7 +1084,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     report = report,
     y = long_df$dependent,
     fac_df = long_df[, all_fac_safe, drop = FALSE],
-    rids = NULL,
+    rids = long_rids,
     y_label = y_lbl,
     data = disp_proxy,
     desc_x = map_axis(opts$descriptive_plot_horizontal_axis),

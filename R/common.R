@@ -404,9 +404,14 @@
         if (identical(bar_err_type, "se")) est + vapply(rows, `[[`, numeric(1L), "se")
         else vapply(rows, `[[`, numeric(1L), "ci_hi")
       } else NULL
+      bar_int_lbl <- if (isTRUE(bar_err)) {
+        if (identical(bar_err_type, "se")) "\u00B1 1 SE"
+        else sprintf("%d%% CI", as.integer(round(bar_ci_lvl * 100)))
+      } else ""
       spec <- jaspGraphsNg::jg_bar_plot(
         groups = grps, estimates = est, ci_lower = lo, ci_upper = hi,
         group_label = disp(bar_x), value_label = y_label,
+        interval_label = bar_int_lbl,
         fix_zero = isTRUE(bar_zero)
       )
       report$plot(
@@ -443,7 +448,7 @@
   }
 
   # 4. Q-Q plot of residuals
-  if (isTRUE(qq_plot) && !is.null(resid_vec) && length(resid_vec) >= 3L && stats::sd(resid_vec) > 0) {
+  if (isTRUE(qq_plot) && !is.null(resid_vec) && length(resid_vec) >= 3L && stats::sd(resid_vec, na.rm = TRUE) > 0) {
     spec <- jaspGraphsNg::jg_qq_plot(
       residuals = as.numeric(resid_vec),
       row_ids   = if (!is.null(rids) && length(rids) == length(resid_vec)) as.integer(rids) else NULL,
@@ -453,4 +458,94 @@
     )
     report$plot("plots/qq", "Q-Q Plot of Residuals", spec, width = 440L, height = 320L)
   }
+}
+
+#' Bayesian Q-Q plot with posterior predictive residual credible interval bars + `jasp_select`.
+.anova_qq_cri_plot <- function(residuals, lower = NULL, upper = NULL, row_ids = NULL,
+                               y_label = "Standardized Residuals", ci_level = 0.95,
+                               width = 440L, height = 320L) {
+  if (is.null(lower) || is.null(upper) || length(lower) != length(residuals) || length(upper) != length(residuals)) {
+    return(jaspGraphsNg::jg_qq_plot(
+      residuals  = as.numeric(residuals),
+      row_ids    = if (!is.null(row_ids) && length(row_ids) == length(residuals)) as.integer(row_ids) else NULL,
+      y_label    = y_label,
+      selectable = !is.null(row_ids) && length(row_ids) == length(residuals),
+      width      = as.integer(width),
+      height     = as.integer(height)
+    ))
+  }
+  vals <- as.numeric(residuals)
+  lo_a <- as.numeric(lower)
+  hi_a <- as.numeric(upper)
+  has_rids <- !is.null(row_ids) && length(row_ids) == length(vals)
+  rids <- if (has_rids) as.integer(row_ids) else seq.int(0L, length.out = length(vals))
+  ok <- is.finite(vals) & is.finite(lo_a) & is.finite(hi_a)
+  vals <- vals[ok]; lo_a <- lo_a[ok]; hi_a <- hi_a[ok]; rids <- rids[ok]
+  n <- length(vals)
+  if (n < 2L) {
+    return(jaspGraphsNg::jg_qq_plot(
+      residuals = as.numeric(residuals),
+      row_ids   = if (has_rids) as.integer(row_ids) else NULL,
+      y_label   = y_label, selectable = has_rids,
+      width     = as.integer(width), height = as.integer(height)
+    ))
+  }
+  ord <- order(vals)
+  vals_s <- vals[ord]; lo_s <- lo_a[ord]; hi_s <- hi_a[ord]; rids_s <- rids[ord]
+  a <- if (n <= 10L) 0.375 else 0.5
+  probs <- (seq_len(n) - a) / (n + 1 - 2 * a)
+  theo <- stats::qnorm(probs)
+
+  q_theo <- stats::quantile(theo, probs = c(0.25, 0.75), names = FALSE)
+  q_samp <- stats::quantile(vals_s, probs = c(0.25, 0.75), names = FALSE)
+  slope <- if (abs(q_theo[2L] - q_theo[1L]) > 1e-12) (q_samp[2L] - q_samp[1L]) / (q_theo[2L] - q_theo[1L]) else 1.0
+  intercept <- q_samp[1L] - slope * q_theo[1L]
+  x_min <- min(theo); x_max <- max(theo)
+  ref_df <- data.frame(x = c(x_min, x_max), y = c(intercept + slope * x_min, intercept + slope * x_max))
+
+  ci_pct <- as.integer(round(ci_level * 100))
+  pts_df <- data.frame(
+    `_row_id`   = rids_s,
+    theoretical = theo,
+    sample      = vals_s,
+    lower       = lo_s,
+    upper       = hi_s,
+    check.names = FALSE
+  )
+  x_sc <- jaspGraphsNg::vl_scale(zero = FALSE)
+  y_sc <- jaspGraphsNg::vl_scale(zero = FALSE)
+
+  err_bars <- jaspGraphsNg::vl_chart(pts_df) |>
+    jaspGraphsNg::vl_mark_rule(color = "#94a3b8", strokeWidth = 1.0, opacity = 0.7, clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      x  = jaspGraphsNg::vl_q("theoretical", title = "Theoretical Quantiles", scale = x_sc),
+      y  = jaspGraphsNg::vl_q("lower", title = y_label, scale = y_sc),
+      y2 = jaspGraphsNg::vl_field("upper")
+    )
+  ref_line <- jaspGraphsNg::vl_chart(ref_df) |>
+    jaspGraphsNg::vl_mark_line(color = "#8B0000", strokeWidth = 1.5, clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      x = jaspGraphsNg::vl_q("x", title = "Theoretical Quantiles", scale = x_sc),
+      y = jaspGraphsNg::vl_q("y", title = y_label, scale = y_sc)
+    )
+  tooltips <- list(
+    jaspGraphsNg::vl_tooltip("_row_id:Q", title = "Row"),
+    jaspGraphsNg::vl_tooltip("theoretical:Q", format = ".3f", title = "Theoretical Quantiles"),
+    jaspGraphsNg::vl_tooltip("sample:Q", format = ".3f", title = "Sample Quantiles"),
+    jaspGraphsNg::vl_tooltip("lower:Q", format = ".3f", title = sprintf("Lower %d%% CrI", ci_pct)),
+    jaspGraphsNg::vl_tooltip("upper:Q", format = ".3f", title = sprintf("Upper %d%% CrI", ci_pct))
+  )
+  pts <- jaspGraphsNg::vl_chart(pts_df) |>
+    jaspGraphsNg::vl_mark_circle(color = "#1f77b4", stroke = "#0f172a", strokeWidth = 0.6, clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      x       = jaspGraphsNg::vl_q("theoretical", title = "Theoretical Quantiles", scale = x_sc),
+      y       = jaspGraphsNg::vl_q("sample", title = y_label, scale = y_sc),
+      opacity = jaspGraphsNg::vl_cond("jasp_select", 0.92, 0.25),
+      size    = jaspGraphsNg::vl_cond("jasp_select", 55, 36),
+      tooltip = tooltips
+    ) |>
+    jaspGraphsNg::vl_params(jaspGraphsNg::vl_select_points("jasp_select", fields = "_row_id", toggle = TRUE))
+
+  jaspGraphsNg::vl_layer(list(err_bars, ref_line, pts)) |>
+    jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
 }

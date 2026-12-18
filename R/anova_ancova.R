@@ -428,10 +428,29 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
     )
   }
 
+.anova_normalize_contrast_coefs <- function(clist) {
+  lapply(clist, function(coefs) {
+    sc <- sum(abs(coefs)) / 2
+    if (is.finite(sc) && sc > 0) coefs / sc else coefs
+  })
+}
+
+.anova_with_fixed_seed <- function(expr, seed = 1L) {
+  had_seed <- exists(".Random.seed", envir = globalenv(), inherits = FALSE)
+  if (had_seed) old_seed <- get(".Random.seed", envir = globalenv(), inherits = FALSE)
+  on.exit({
+    if (had_seed) assign(".Random.seed", old_seed, envir = globalenv())
+    else if (exists(".Random.seed", envir = globalenv(), inherits = FALSE)) rm(".Random.seed", envir = globalenv())
+  }, add = TRUE)
+  set.seed(as.integer(seed))
+  force(expr)
+}
+
 .anova_contrasts_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(df, dep_col, term_comps, wls_col, contrasts_spec, ci_level) {
     fit <- .anova_fit_lm(df, dep_col, term_comps, wls_col = wls_col)
     res_sigma <- stats::sigma(fit)
+    res_edf <- stats::df.residual(fit)
     out <- list()
     for (cs in contrasts_spec) {
       v <- cs$variable
@@ -445,9 +464,20 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
       names(clist) <- colnames(cmat)
       ct_obj <- emmeans::contrast(em, method = clist)
       sm <- as.data.frame(summary(ct_obj, infer = c(TRUE, TRUE), level = ci_level))
+      clist_norm <- .anova_normalize_contrast_coefs(clist)
+      es_df <- tryCatch(
+        as.data.frame(suppressMessages(emmeans::eff_size(
+          em, sigma = res_sigma, edf = res_edf, method = clist_norm, level = ci_level
+        ))),
+        error = function(e) NULL
+      )
       rows <- vector("list", nrow(sm))
       for (r in seq_len(nrow(sm))) {
         est <- as.numeric(sm$estimate[r])
+        d_val <- if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$effect.size[r])
+                 else if (is.finite(res_sigma) && res_sigma > 0) est / res_sigma else NA_real_
+        d_lo  <- if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$lower.CL[r]) else NA_real_
+        d_hi  <- if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$upper.CL[r]) else NA_real_
         rows[[r]] <- list(
           comparison = as.character(sm$contrast[r]),
           estimate   = est,
@@ -457,7 +487,9 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
           p          = as.numeric(sm$p.value[r]),
           ci_lo      = as.numeric(sm$lower.CL[r]),
           ci_hi      = as.numeric(sm$upper.CL[r]),
-          cohen_d    = if (is.finite(res_sigma) && res_sigma > 0) est / res_sigma else NA_real_
+          cohen_d    = d_val,
+          cohen_d_lo = d_lo,
+          cohen_d_hi = d_hi
         )
       }
       out[[length(out) + 1L]] <- list(variable = v, contrast = ct, rows = rows)
@@ -504,6 +536,9 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
            want_dunnet, want_games, ci_level) {
     fit <- .anova_fit_lm(df, dep_col, term_comps, wls_col = wls_col)
     res_sigma <- stats::sigma(fit)
+    res_edf <- stats::df.residual(fit)
+    any_p_corr <- isTRUE(want_tukey) || isTRUE(want_scheffe) || isTRUE(want_bonf) ||
+      isTRUE(want_holm) || isTRUE(want_sidak) || isTRUE(want_fdr)
     out <- list()
 
     for (vars in ph_terms) {
@@ -524,9 +559,24 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
       p_sidak <- if (isTRUE(want_sidak)) as.numeric(as.data.frame(summary(pw, adjust = "sidak"))$p.value) else NULL
       p_fdr <- if (isTRUE(want_fdr)) as.numeric(as.data.frame(summary(pw, adjust = "fdr"))$p.value) else NULL
 
+      n_lvls <- nrow(as.data.frame(em))
+      bonf_ci_lvl <- if (any_p_corr && n_lvls >= 2L && choose(n_lvls, 2L) > 1L) {
+        1.0 - (1.0 - ci_level) / choose(n_lvls, 2L)
+      } else ci_level
+      es_df <- tryCatch(
+        as.data.frame(suppressMessages(emmeans::eff_size(
+          em, sigma = res_sigma, edf = res_edf, level = bonf_ci_lvl
+        ))),
+        error = function(e) NULL
+      )
+
       rows <- vector("list", nrow(sm_base))
       for (r in seq_len(nrow(sm_base))) {
         est <- as.numeric(sm_base$estimate[r])
+        d_val <- if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$effect.size[r])
+                 else if (is.finite(res_sigma) && res_sigma > 0) est / res_sigma else NA_real_
+        d_lo  <- if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$lower.CL[r]) else NA_real_
+        d_hi  <- if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$upper.CL[r]) else NA_real_
         row_obj <- list(
           contrast_a = clean_ab$a[r],
           contrast_b = clean_ab$b[r],
@@ -536,7 +586,9 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
           se         = as.numeric(sm_base$SE[r]),
           df         = as.numeric(sm_base$df[r]),
           t_ratio    = as.numeric(sm_base$t.ratio[r]),
-          cohen_d    = if (is.finite(res_sigma) && res_sigma > 0) est / res_sigma else NA_real_
+          cohen_d    = d_val,
+          cohen_d_lo = d_lo,
+          cohen_d_hi = d_hi
         )
         if (!is.null(p_tukey))   row_obj$p_tukey   <- p_tukey[r]
         if (!is.null(p_scheffe)) row_obj$p_scheffe <- p_scheffe[r]
@@ -674,29 +726,116 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
   }
 
 .anova_kruskal_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(df, dep_col, kw_factors) {
+  function(df, dep_col, kw_factors, want_es = FALSE, ci_level = 0.95) {
     y <- as.numeric(df[[dep_col]])
     n <- length(y)
     rows <- list()
     for (fac in kw_factors) {
       if (!(fac %in% names(df))) next
-      g <- as.factor(df[[fac]])
+      g <- droplevels(as.factor(df[[fac]]))
       kt <- stats::kruskal.test(y ~ g)
       H <- as.numeric(kt$statistic)
       df_k <- as.integer(kt$parameter)
       k <- nlevels(g)
       eps_sq <- H / ((n^2 - 1) / (n + 1))
       eta_sq <- max((H - k + 1) / (n - k), 0)
+      lo_eps <- hi_eps <- lo_eta <- hi_eta <- NA_real_
+      if (isTRUE(want_es)) {
+        eps_obj <- tryCatch(
+          .anova_with_fixed_seed(
+            suppressMessages(effectsize::rank_epsilon_squared(
+              y, g, ci = ci_level, alternative = "two.sided", iterations = 1000L
+            )),
+            seed = 1L
+          ),
+          error = function(e) NULL
+        )
+        eta_obj <- tryCatch(
+          .anova_with_fixed_seed(
+            suppressMessages(effectsize::rank_eta_squared(
+              y, g, ci = ci_level, alternative = "two.sided", iterations = 1000L
+            )),
+            seed = 1L
+          ),
+          error = function(e) NULL
+        )
+        if (!is.null(eps_obj)) {
+          eps_sq <- as.numeric(eps_obj$rank_epsilon_squared[1L])
+          lo_eps <- as.numeric(eps_obj$CI_low[1L])
+          hi_eps <- as.numeric(eps_obj$CI_high[1L])
+        }
+        if (!is.null(eta_obj)) {
+          eta_sq <- as.numeric(eta_obj$rank_eta_squared[1L])
+          lo_eta <- as.numeric(eta_obj$CI_low[1L])
+          hi_eta <- as.numeric(eta_obj$CI_high[1L])
+        }
+      }
       rows[[length(rows) + 1L]] <- list(
-        factor = fac,
-        statistic = H,
-        df = df_k,
-        p = as.numeric(kt$p.value),
-        epsilon_sq = eps_sq,
-        eta_sq = eta_sq
+        factor        = fac,
+        statistic     = H,
+        df            = df_k,
+        p             = as.numeric(kt$p.value),
+        epsilon_sq    = eps_sq,
+        lower_epsi_ci = lo_eps,
+        upper_epsi_ci = hi_eps,
+        eta_sq        = eta_sq,
+        lower_eta_ci  = lo_eta,
+        upper_eta_ci  = hi_eta
       )
     }
     rows
+  }
+
+.anova_dunn_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(df, dep_col, dunn_factors) {
+    y <- as.numeric(df[[dep_col]])
+    out <- list()
+    for (fac in dunn_factors) {
+      if (!(fac %in% names(df))) next
+      g <- droplevels(as.factor(df[[fac]]))
+      lvls <- levels(g)
+      n_lvls <- length(lvls)
+      if (n_lvls < 2L) next
+      n_per <- as.numeric(table(g))
+      big_n <- sum(n_per)
+      full_ranks <- rank(y)
+      mean_r <- vapply(lvls, function(lv) mean(full_ranks[g == lv]), numeric(1L))
+      tab <- table(full_ranks)
+      ties <- tab[tab > 1L]
+      n_ties <- if (length(ties) > 0L) sum(ties^3 - ties) else 0.0
+
+      rows <- list()
+      p_all <- numeric(0)
+      for (i in seq_len(n_lvls - 1L)) {
+        for (j in (i + 1L):n_lvls) {
+          sigma_ab <- sqrt(((big_n * (big_n + 1)) / 12 - n_ties / (12 * (big_n - 1))) *
+                           (1 / n_per[i] + 1 / n_per[j]))
+          z_ab <- if (is.finite(sigma_ab) && sigma_ab > 0) (mean_r[i] - mean_r[j]) / sigma_ab else NA_real_
+          p_ab <- if (is.finite(z_ab)) 2 * stats::pnorm(abs(z_ab), lower.tail = FALSE) else NA_real_
+          yi <- y[g == lvls[i]]
+          yj <- y[g == lvls[j]]
+          u_stat <- suppressWarnings(stats::wilcox.test(yi, yj)$statistic)
+          rbs <- as.numeric((2 * u_stat) / (n_per[i] * n_per[j]) - 1)
+          p_all <- c(p_all, p_ab)
+          rows[[length(rows) + 1L]] <- list(
+            comparison = paste0(lvls[i], " - ", lvls[j]),
+            z          = as.numeric(z_ab),
+            w_i        = as.numeric(mean_r[i]),
+            w_j        = as.numeric(mean_r[j]),
+            rbs        = rbs,
+            p          = as.numeric(p_ab)
+          )
+        }
+      }
+      p_bonf <- stats::p.adjust(p_all, method = "bonferroni")
+      p_holm <- stats::p.adjust(p_all, method = "holm")
+      for (idx in seq_along(rows)) {
+        rows[[idx]]$p_bonf <- as.numeric(p_bonf[idx])
+        rows[[idx]]$p_holm <- as.numeric(p_holm[idx])
+      }
+      out[[length(out) + 1L]] <- list(factor = fac, rows = rows)
+    }
+    out
   }
 
 .run_anova_ancova <- function(data, opts, is_ancova = FALSE) {
@@ -906,7 +1045,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
       )
       ind_keys <- vapply(ind_cols, `[[`, character(1L), "key")
       report$table(
-        sprintf("assumptions/independence_%s", cv),
+        sprintf("assumptions/independence_%s", jaspNg::jasp_slug_id(cv)),
         sprintf("Factor-Covariate Independence Check - %s", cv_disp),
         columns = ind_cols,
         rows = lapply(c_tab$rows, function(r) r[ind_keys])
@@ -918,33 +1057,46 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
   contrasts_spec <- .parse_contrasts(opts$contrasts)
   if (length(contrasts_spec) > 0L) {
     c_ci_lvl <- .norm_ci_a(opts$contrast_ci_level)
+    cpct <- as.integer(round(c_ci_lvl * 100))
     c_res <- .anova_contrasts_step(df_clean, dep_col, term_comps, wls_col, contrasts_spec, c_ci_lvl)
     for (item in c_res) {
       c_cols <- list(
         jaspNg::jasp_col("comparison", "Comparison", "string"),
-        jaspNg::jasp_col("estimate", "Estimate", "number"),
+        jaspNg::jasp_col("estimate", "Estimate", "number")
+      )
+      if (isTRUE(opts$contrast_ci)) {
+        ov_c <- sprintf("%d%% CI for Mean Difference", cpct)
+        c_cols <- c(c_cols, list(
+          jaspNg::jasp_col("ci_lo", "Lower", "number", overtitle = ov_c),
+          jaspNg::jasp_col("ci_hi", "Upper", "number", overtitle = ov_c)
+        ))
+      }
+      c_cols <- c(c_cols, list(
         jaspNg::jasp_col("se", "SE", "number"),
         jaspNg::jasp_col("df", "df", "number"),
         jaspNg::jasp_col("t_ratio", "t", "number"),
         jaspNg::jasp_col("p", "p", "pvalue")
-      )
-      if (isTRUE(opts$contrast_ci)) {
-        cpct <- as.integer(round(c_ci_lvl * 100))
-        c_cols <- c(c_cols, list(
-          jaspNg::jasp_col("ci_lo", sprintf("%d%% CI Lower", cpct), "number"),
-          jaspNg::jasp_col("ci_hi", sprintf("%d%% CI Upper", cpct), "number")
-        ))
-      }
+      ))
+      c_fns <- character(0)
       if (isTRUE(opts$contrast_effect_size)) {
         c_cols <- c(c_cols, list(jaspNg::jasp_col("cohen_d", "Cohen's d", "number")))
+        if (isTRUE(opts$contrast_ci)) {
+          ov_d <- sprintf("%d%% CI for Cohen's d", cpct)
+          c_cols <- c(c_cols, list(
+            jaspNg::jasp_col("cohen_d_lo", "Lower", "number", overtitle = ov_d),
+            jaspNg::jasp_col("cohen_d_hi", "Upper", "number", overtitle = ov_d)
+          ))
+        }
+        c_fns <- c(c_fns, "Cohen's d is based on contrast weights rescaled so that the absolute weights sum to 2; it is therefore not affected by the scale of the specified weights.")
       }
       ck <- vapply(c_cols, `[[`, character(1L), "key")
       ct_title <- paste0(toupper(substr(item$contrast, 1L, 1L)), substring(item$contrast, 2L))
       report$table(
-        sprintf("contrasts/%s_%s", item$contrast, item$variable),
+        sprintf("contrasts/%s_%s", item$contrast, jaspNg::jasp_slug_id(item$variable)),
         sprintf("%s Contrast - %s", ct_title, data$display_name(item$variable)),
         columns = c_cols,
-        rows = lapply(item$rows, function(r) r[ck])
+        rows = lapply(item$rows, function(r) r[ck]),
+        footnotes = .make_fn_a(c_fns)
       )
     }
   }
@@ -969,7 +1121,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
     ph_pct <- as.integer(round(ph_ci_lvl * 100))
     for (item in ph_res) {
       t_lbl <- .term_display_str(item$vars, data)
-      t_id  <- paste(item$vars, collapse = "_")
+      t_id  <- jaspNg::jasp_slug_id(paste(item$vars, collapse = "_"))
       if (isTRUE(opts$post_hoc_type_standard)) {
         p_cols <- list(
           jaspNg::jasp_col("contrast_a", "", "string"),
@@ -977,9 +1129,10 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
           jaspNg::jasp_col("estimate", "Mean Difference", "number")
         )
         if (isTRUE(opts$post_hoc_ci)) {
+          ov_ph <- sprintf("%d%% CI for Mean Difference", ph_pct)
           p_cols <- c(p_cols, list(
-            jaspNg::jasp_col("ci_lo", sprintf("%d%% CI Lower", ph_pct), "number"),
-            jaspNg::jasp_col("ci_hi", sprintf("%d%% CI Upper", ph_pct), "number")
+            jaspNg::jasp_col("ci_lo", "Lower", "number", overtitle = ov_ph),
+            jaspNg::jasp_col("ci_hi", "Upper", "number", overtitle = ov_ph)
           ))
         }
         p_cols <- c(p_cols, list(
@@ -989,6 +1142,13 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
         ))
         if (isTRUE(opts$post_hoc_type_standard_effect_size)) {
           p_cols <- c(p_cols, list(jaspNg::jasp_col("cohen_d", "Cohen's d", "number")))
+          if (isTRUE(opts$post_hoc_ci)) {
+            ov_pd <- sprintf("%d%% CI for Cohen's d", ph_pct)
+            p_cols <- c(p_cols, list(
+              jaspNg::jasp_col("cohen_d_lo", "Lower", "number", overtitle = ov_pd),
+              jaspNg::jasp_col("cohen_d_hi", "Upper", "number", overtitle = ov_pd)
+            ))
+          }
         }
         if (isTRUE(opts$post_hoc_correction_tukey))      p_cols <- c(p_cols, list(jaspNg::jasp_col("p_tukey", "p_tukey", "pvalue")))
         if (isTRUE(opts$post_hoc_correction_scheffe))    p_cols <- c(p_cols, list(jaspNg::jasp_col("p_scheffe", "p_scheffe", "pvalue")))
@@ -1036,7 +1196,8 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
           sprintf("posthoc/games_howell_%s", t_id),
           sprintf("Games-Howell Post Hoc Comparisons - %s", t_lbl),
           columns = gh_cols,
-          rows = lapply(item$games, function(r) r[gk])
+          rows = lapply(item$games, function(r) r[gk]),
+          footnotes = .make_fn_a("Results based on uncorrected means.")
         )
       }
     }
@@ -1051,7 +1212,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
     )
     for (item in mm_res) {
       t_lbl <- .term_display_str(item$vars, data)
-      t_id  <- paste(item$vars, collapse = "_")
+      t_id  <- jaspNg::jasp_slug_id(paste(item$vars, collapse = "_"))
       m_cols <- c(
         lapply(item$vars, function(v) jaspNg::jasp_col(v, data$display_name(v), "string")),
         list(
@@ -1064,6 +1225,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
       if (isTRUE(opts$marginal_mean_compared_to_zero)) {
         m_cols <- c(m_cols, list(
           jaspNg::jasp_col("t_ratio", "t", "number"),
+          jaspNg::jasp_col("df", "df", "number"),
           jaspNg::jasp_col("p", "p", "pvalue")
         ))
       }
@@ -1125,9 +1287,22 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
     )
   }
 
-  # 8. Kruskal-Wallis Nonparametric test
+  # 8. Kruskal-Wallis Nonparametric test & Dunn's Post Hoc Comparisons
+  kw_model_vars <- unique(c(unlist(term_comps, use.names = FALSE), covs, opts$kruskal_wallis_factors))
+  kw_model_vars <- kw_model_vars[nzchar(kw_model_vars)]
+  kw_ignored_note <- if (length(kw_model_vars) >= 2L) {
+    "Tests are conducted separately for each factor, without accounting for the other factors or covariates."
+  } else NULL
+
   if (length(opts$kruskal_wallis_factors) > 0L) {
-    kw_rows <- .anova_kruskal_step(df_clean, dep_col, opts$kruskal_wallis_factors)
+    kw_ci_lvl <- .norm_ci_a(opts$kruskal_ci_level)
+    kw_pct <- as.integer(round(kw_ci_lvl * 100))
+    want_kw_es <- isTRUE(opts$kruskal_effect_size_estimates) &&
+      (isTRUE(opts$kruskal_epsilon) || isTRUE(opts$kruskal_eta))
+    kw_rows <- .anova_kruskal_step(
+      df_clean, dep_col, opts$kruskal_wallis_factors,
+      want_es = want_kw_es, ci_level = kw_ci_lvl
+    )
     if (length(kw_rows) > 0L) {
       kw_cols <- list(
         jaspNg::jasp_col("factor", "Factor", "string"),
@@ -1136,15 +1311,65 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
         jaspNg::jasp_col("p", "p", "pvalue")
       )
       if (isTRUE(opts$kruskal_effect_size_estimates)) {
-        if (isTRUE(opts$kruskal_epsilon)) kw_cols <- c(kw_cols, list(jaspNg::jasp_col("epsilon_sq", "\u03B5\u00B2", "number")))
-        if (isTRUE(opts$kruskal_eta))     kw_cols <- c(kw_cols, list(jaspNg::jasp_col("eta_sq", "\u03B7\u00B2", "number")))
+        if (isTRUE(opts$kruskal_epsilon)) {
+          ov_eps <- sprintf("%d%% CI for Rank \u03B5\u00B2", kw_pct)
+          kw_cols <- c(kw_cols, list(
+            jaspNg::jasp_col("epsilon_sq", "Rank \u03B5\u00B2", "number"),
+            jaspNg::jasp_col("lower_epsi_ci", "Lower", "number", overtitle = ov_eps),
+            jaspNg::jasp_col("upper_epsi_ci", "Upper", "number", overtitle = ov_eps)
+          ))
+        }
+        if (isTRUE(opts$kruskal_eta)) {
+          ov_eta <- sprintf("%d%% CI for Rank \u03B7\u00B2", kw_pct)
+          kw_cols <- c(kw_cols, list(
+            jaspNg::jasp_col("eta_sq", "Rank \u03B7\u00B2", "number"),
+            jaspNg::jasp_col("lower_eta_ci", "Lower", "number", overtitle = ov_eta),
+            jaspNg::jasp_col("upper_eta_ci", "Upper", "number", overtitle = ov_eta)
+          ))
+        }
       }
       kk <- vapply(kw_cols, `[[`, character(1L), "key")
       kw_rows <- lapply(kw_rows, function(r) {
         r$factor <- data$display_name(r$factor)
         r[kk]
       })
-      report$table("kruskal", "Kruskal-Wallis Test", columns = kw_cols, rows = kw_rows)
+      report$table("kruskal", "Kruskal-Wallis Test", columns = kw_cols, rows = kw_rows,
+                   footnotes = .make_fn_a(kw_ignored_note))
+    }
+  }
+
+  if (isTRUE(opts$post_hoc_type_dunn)) {
+    dunn_facs <- if (length(opts$kruskal_wallis_factors) > 0L) {
+      opts$kruskal_wallis_factors
+    } else {
+      unique(unlist(Filter(function(v) length(v) == 1L, ph_terms), use.names = FALSE))
+    }
+    if (length(dunn_facs) > 0L) {
+      dunn_res <- .anova_dunn_step(df_clean, dep_col, dunn_facs)
+      dunn_fns <- c(
+        "Rank-biserial correlation based on individual Mann-Whitney tests.",
+        kw_ignored_note
+      )
+      for (item in dunn_res) {
+        f_disp <- data$display_name(item$factor)
+        f_id <- jaspNg::jasp_slug_id(item$factor)
+        report$table(
+          sprintf("dunn/%s", f_id),
+          sprintf("Dunn's Post Hoc Comparisons - %s", f_disp),
+          columns = list(
+            jaspNg::jasp_col("comparison", "Comparison", "string"),
+            jaspNg::jasp_col("z", "z", "number"),
+            jaspNg::jasp_col("w_i", "W\u1d62", "number"),
+            jaspNg::jasp_col("w_j", "W\u2c7c", "number"),
+            jaspNg::jasp_col("rbs", "r_rb", "number"),
+            jaspNg::jasp_col("p", "p", "pvalue"),
+            jaspNg::jasp_col("p_bonf", "p_bonf", "pvalue"),
+            jaspNg::jasp_col("p_holm", "p_holm", "pvalue")
+          ),
+          rows = item$rows,
+          footnotes = .make_fn_a(dunn_fns)
+        )
+      }
     }
   }
 
