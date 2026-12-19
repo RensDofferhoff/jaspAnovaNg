@@ -115,17 +115,15 @@
   list(models = models, nuisance = nuisance_terms, nuisance_slopes = nuis_slopes)
 }
 
-#' Per-model CAS-cached `BayesFactor::lmBF` evaluator.
-#' Returns `list(log_bf, error, formula_str)` so unchanged models hit CAS across UI edits!
-.banova_single_model_bf_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(formula_str, df_model, random_factors,
-           rscale_fixed, rscale_random, rscale_cont,
-           iterations, method, seed) {
-    if (is.null(formula_str) || !nzchar(formula_str)) {
-      return(list(log_bf = 0.0, error = 0.0, formula_str = ""))
-    }
-    if (!is.null(seed) && is.finite(seed)) set.seed(as.integer(seed))
-    form <- stats::as.formula(formula_str)
+#' Per-model `BayesFactor::lmBF` evaluator (`_impl` bypasses CAS when unseeded).
+.banova_single_model_bf_impl <- function(formula_str, df_model, random_factors,
+                                         rscale_fixed, rscale_random, rscale_cont,
+                                         iterations, method, seed = NULL) {
+  if (is.null(formula_str) || !nzchar(formula_str)) {
+    return(list(log_bf = 0.0, error = 0.0, formula_str = ""))
+  }
+  run_bf <- function() {
+    form <- stats::as.formula(formula_str, env = baseenv())
     rf <- if (length(random_factors) > 0L) random_factors else NULL
     bf <- BayesFactor::lmBF(
       formula      = form,
@@ -143,6 +141,30 @@
       log_bf      = as.numeric(bf@bayesFactor[1L, "bf"]),
       error       = as.numeric(bf@bayesFactor[1L, "error"]),
       formula_str = formula_str
+    )
+  }
+  if (!is.null(seed) && is.finite(seed)) {
+    jaspNg::jasp_with_seed(as.integer(seed), run_bf())
+  } else {
+    run_bf()
+  }
+}
+
+#' Per-model CAS-cached `BayesFactor::lmBF` evaluator (used only when seeded).
+.banova_single_model_bf_step <- jaspNg::jasp_step(cache = "always") %jasp%
+  function(formula_str, df_model, random_factors,
+           rscale_fixed, rscale_random, rscale_cont,
+           iterations, method, seed) {
+    .banova_single_model_bf_impl(
+      formula_str    = formula_str,
+      df_model       = df_model,
+      random_factors = random_factors,
+      rscale_fixed   = rscale_fixed,
+      rscale_random  = rscale_random,
+      rscale_cont    = rscale_cont,
+      iterations     = iterations,
+      method         = method,
+      seed           = seed
     )
   }
 
@@ -239,12 +261,11 @@
   as.numeric(stats::approx(x = mids, y = vs, xout = probs, rule = 2, ties = "ordered")$y)
 }
 
-#' Cached posterior sampling for a single model (for BMA / SMI Posterior Summary, Gelman R², Q-Q).
-.banova_posterior_sample_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(formula_str, df_model, dep_name, random_factors,
-           rscale_fixed, rscale_random, rscale_cont,
-           iterations, seed) {
-    if (!is.null(seed) && is.finite(seed)) set.seed(as.integer(seed))
+#' Posterior sampling helper for a single model (`_impl` bypasses CAS when unseeded).
+.banova_posterior_sample_impl <- function(formula_str, df_model, dep_name, random_factors,
+                                          rscale_fixed, rscale_random, rscale_cont,
+                                          iterations, seed = NULL) {
+  run_samp <- function() {
     n_iter <- max(as.integer(iterations), 10L)
     y <- as.numeric(df_model[[dep_name]])
     n_obs <- length(y)
@@ -269,7 +290,7 @@
       ))
     }
 
-    form <- stats::as.formula(formula_str)
+    form <- stats::as.formula(formula_str, env = baseenv())
     rf <- if (length(random_factors) > 0L) random_factors else NULL
     samp <- BayesFactor::lmBF(
       formula      = form,
@@ -312,6 +333,30 @@
       fixed_mat   = fixed_mat,
       rsq_samples = as.numeric(rsq),
       resid_mat   = resid_mat
+    )
+  }
+  if (!is.null(seed) && is.finite(seed)) {
+    jaspNg::jasp_with_seed(as.integer(seed), run_samp())
+  } else {
+    run_samp()
+  }
+}
+
+#' Cached posterior sampling for a single model (for BMA / SMI Posterior Summary, Gelman R², Q-Q; seeded only).
+.banova_posterior_sample_step <- jaspNg::jasp_step(cache = "always") %jasp%
+  function(formula_str, df_model, dep_name, random_factors,
+           rscale_fixed, rscale_random, rscale_cont,
+           iterations, seed) {
+    .banova_posterior_sample_impl(
+      formula_str    = formula_str,
+      df_model       = df_model,
+      dep_name       = dep_name,
+      random_factors = random_factors,
+      rscale_fixed   = rscale_fixed,
+      rscale_random  = rscale_random,
+      rscale_cont    = rscale_cont,
+      iterations     = iterations,
+      seed           = seed
     )
   }
 
@@ -697,49 +742,45 @@
   }
 }
 
-#' Cached Bayesian Post Hoc comparisons with Westfall (1997) multiplicity control.
-.banova_posthoc_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(y, grp_vec, paired, null_control, bf_type, seed) {
-    g <- if (is.factor(grp_vec)) droplevels(grp_vec) else factor(as.character(grp_vec), levels = jaspNg::jasp_factor_levels(grp_vec, observed_only = TRUE))
-    lvls <- levels(g)
-    k <- length(lvls)
-    if (k < 2L) return(list())
+#' Bayesian Post Hoc raw log-BF evaluator (independent of `bf_type` & `null_control`; `_impl` bypasses CAS when unseeded).
+.banova_posthoc_impl <- function(y, grp_vec, paired, seed = NULL) {
+  g <- if (is.factor(grp_vec)) droplevels(grp_vec) else factor(as.character(grp_vec), levels = jaspNg::jasp_factor_levels(grp_vec, observed_only = TRUE))
+  lvls <- levels(g)
+  k <- length(lvls)
+  if (k < 2L) return(list())
 
-    # Westfall (1997) prior odds adjustment: P(all equal) = 0.5 => P(pair equal) = 0.5^(2/k)
-    prior_odds_10 <- if (isTRUE(null_control)) {
-      p_h0_pair <- 0.5^(2 / k)
-      (1 - p_h0_pair) / p_h0_pair
-    } else {
-      1.0
-    }
-    is_bf01 <- identical(bf_type, "BF01")
-    prior_odds <- if (is_bf01) 1.0 / prior_odds_10 else prior_odds_10
-
-    rows <- list()
-    for (i in seq_len(k - 1L)) {
-      for (j in (i + 1L):k) {
-        if (!is.null(seed) && is.finite(seed)) set.seed(as.integer(seed))
-        yi <- y[g == lvls[i]]
-        yj <- y[g == lvls[j]]
-        bf_obj <- if (isTRUE(paired) && length(yi) == length(yj)) {
+  rows <- list()
+  for (i in seq_len(k - 1L)) {
+    for (j in (i + 1L):k) {
+      yi <- y[g == lvls[i]]
+      yj <- y[g == lvls[j]]
+      run_pair <- function() {
+        if (isTRUE(paired) && length(yi) == length(yj)) {
           BayesFactor::ttestBF(x = yi, y = yj, paired = TRUE, rscale = 1 / sqrt(2))
         } else {
           BayesFactor::ttestBF(x = yi, y = yj, paired = FALSE, rscale = 1 / sqrt(2))
         }
-        log_bf <- as.numeric(bf_obj@bayesFactor[1L, "bf"])
-        err    <- as.numeric(bf_obj@bayesFactor[1L, "error"]) * 100
-        post_odds <- if (is_bf01) prior_odds * exp(-log_bf) else prior_odds * exp(log_bf)
-        rows[[length(rows) + 1L]] <- list(
-          group_a    = lvls[i],
-          group_b    = lvls[j],
-          prior_odds = prior_odds,
-          post_odds  = post_odds,
-          bf         = .banova_recode_bf(log_bf, bf_type),
-          error_pct  = err
-        )
       }
+      bf_obj <- if (!is.null(seed) && is.finite(seed)) {
+        jaspNg::jasp_with_seed(as.integer(seed), run_pair())
+      } else {
+        run_pair()
+      }
+      rows[[length(rows) + 1L]] <- list(
+        group_a   = lvls[i],
+        group_b   = lvls[j],
+        log_bf    = as.numeric(bf_obj@bayesFactor[1L, "bf"]),
+        error_pct = as.numeric(bf_obj@bayesFactor[1L, "error"]) * 100
+      )
     }
-    rows
+  }
+  list(k = k, pairs = rows)
+}
+
+#' Cached Bayesian Post Hoc raw log-BF step (used only when seeded; recoding applied outside).
+.banova_posthoc_step <- jaspNg::jasp_step(cache = "always") %jasp%
+  function(y, grp_vec, paired, seed) {
+    .banova_posthoc_impl(y = y, grp_vec = grp_vec, paired = paired, seed = seed)
   }
 
 #' Core orchestrator shared by `AnovaBayesian`, `AncovaBayesian`, `AnovaRepeatedMeasuresBayesian`.
@@ -852,17 +893,31 @@
       used_vars <- unique(c(all.vars(f_m)))
       sub_df <- df_safe[, used_vars, drop = FALSE]
       rf_m <- intersect(random_safe, used_vars)
-      res_m <- .banova_single_model_bf_step(
-        formula_str    = f_str,
-        df_model       = sub_df,
-        random_factors = rf_m,
-        rscale_fixed   = rscale_fixed,
-        rscale_random  = rscale_random,
-        rscale_cont    = rscale_cont,
-        iterations     = bf_iters,
-        method         = bf_method,
-        seed           = seed_val
-      )
+      res_m <- if (isTRUE(opts$set_seed)) {
+        .banova_single_model_bf_step(
+          formula_str    = f_str,
+          df_model       = sub_df,
+          random_factors = rf_m,
+          rscale_fixed   = rscale_fixed,
+          rscale_random  = rscale_random,
+          rscale_cont    = rscale_cont,
+          iterations     = bf_iters,
+          method         = bf_method,
+          seed           = seed_val
+        )
+      } else {
+        .banova_single_model_bf_impl(
+          formula_str    = f_str,
+          df_model       = sub_df,
+          random_factors = rf_m,
+          rscale_fixed   = rscale_fixed,
+          rscale_random  = rscale_random,
+          rscale_cont    = rscale_cont,
+          iterations     = bf_iters,
+          method         = bf_method,
+          seed           = NULL
+        )
+      }
       raw_log_bf[m] <- res_m$log_bf
       raw_err[m]    <- res_m$error
     }
@@ -1077,17 +1132,31 @@
         sub_df <- df_safe[, used_v, drop = FALSE]
         rf_m <- intersect(random_safe, used_v)
       }
-      sample_list[[k]] <- .banova_posterior_sample_step(
-        formula_str    = f_str,
-        df_model       = sub_df,
-        dep_name       = dep_safe,
-        random_factors = rf_m,
-        rscale_fixed   = rscale_fixed,
-        rscale_random  = rscale_random,
-        rscale_cont    = rscale_cont,
-        iterations     = mcmc_iters,
-        seed           = seed_val
-      )
+      sample_list[[k]] <- if (isTRUE(opts$set_seed)) {
+        .banova_posterior_sample_step(
+          formula_str    = f_str,
+          df_model       = sub_df,
+          dep_name       = dep_safe,
+          random_factors = rf_m,
+          rscale_fixed   = rscale_fixed,
+          rscale_random  = rscale_random,
+          rscale_cont    = rscale_cont,
+          iterations     = mcmc_iters,
+          seed           = seed_val
+        )
+      } else {
+        .banova_posterior_sample_impl(
+          formula_str    = f_str,
+          df_model       = sub_df,
+          dep_name       = dep_safe,
+          random_factors = rf_m,
+          rscale_fixed   = rscale_fixed,
+          rscale_random  = rscale_random,
+          rscale_cont    = rscale_cont,
+          iterations     = mcmc_iters,
+          seed           = NULL
+        )
+      }
     }
 
     bma_term_order <- c(effect_terms, setdiff(all_nuis, c(random_safe, nuis_slopes)))
@@ -1195,17 +1264,31 @@
     smi_used_v <- unique(all.vars(smi_form))
     smi_rf <- intersect(random_safe, smi_used_v)
 
-    smi_sample <- .banova_posterior_sample_step(
-      formula_str    = smi_form_str,
-      df_model       = df_safe[, smi_used_v, drop = FALSE],
-      dep_name       = dep_safe,
-      random_factors = smi_rf,
-      rscale_fixed   = rscale_fixed,
-      rscale_random  = rscale_random,
-      rscale_cont    = rscale_cont,
-      iterations     = mcmc_iters,
-      seed           = seed_val
-    )
+    smi_sample <- if (isTRUE(opts$set_seed)) {
+      .banova_posterior_sample_step(
+        formula_str    = smi_form_str,
+        df_model       = df_safe[, smi_used_v, drop = FALSE],
+        dep_name       = dep_safe,
+        random_factors = smi_rf,
+        rscale_fixed   = rscale_fixed,
+        rscale_random  = rscale_random,
+        rscale_cont    = rscale_cont,
+        iterations     = mcmc_iters,
+        seed           = seed_val
+      )
+    } else {
+      .banova_posterior_sample_impl(
+        formula_str    = smi_form_str,
+        df_model       = df_safe[, smi_used_v, drop = FALSE],
+        dep_name       = dep_safe,
+        random_factors = smi_rf,
+        rscale_fixed   = rscale_fixed,
+        rscale_random  = rscale_random,
+        rscale_cont    = rscale_cont,
+        iterations     = mcmc_iters,
+        seed           = NULL
+      )
+    }
     smi_res <- .banova_combine_posterior(
       sample_list     = list(smi_sample),
       log_weights     = 0.0,
@@ -1323,14 +1406,45 @@
         y_ph   <- df_safe[[dep_safe]]
         grp_ph <- df_safe[[sv]]
       }
-      ph_rows <- .banova_posthoc_step(
-        y            = y_ph,
-        grp_vec      = grp_ph,
-        paired       = is_paired,
-        null_control = isTRUE(opts$post_hoc_null_control),
-        bf_type      = opts$bayes_factor_type,
-        seed         = seed_val
-      )
+      ph_raw <- if (isTRUE(opts$set_seed)) {
+        .banova_posthoc_step(
+          y       = y_ph,
+          grp_vec = grp_ph,
+          paired  = is_paired,
+          seed    = seed_val
+        )
+      } else {
+        .banova_posthoc_impl(
+          y       = y_ph,
+          grp_vec = grp_ph,
+          paired  = is_paired,
+          seed    = NULL
+        )
+      }
+      ph_rows <- list()
+      if (length(ph_raw) > 0L && length(ph_raw$pairs) > 0L) {
+        k_ph <- ph_raw$k
+        # Westfall (1997) prior odds adjustment: P(all equal) = 0.5 => P(pair equal) = 0.5^(2/k)
+        prior_odds_10 <- if (isTRUE(opts$post_hoc_null_control)) {
+          p_h0_pair <- 0.5^(2 / k_ph)
+          (1 - p_h0_pair) / p_h0_pair
+        } else {
+          1.0
+        }
+        is_bf01 <- identical(opts$bayes_factor_type, "BF01")
+        prior_odds <- if (is_bf01) 1.0 / prior_odds_10 else prior_odds_10
+        ph_rows <- lapply(ph_raw$pairs, function(pr) {
+          post_odds <- if (is_bf01) prior_odds * exp(-pr$log_bf) else prior_odds * exp(pr$log_bf)
+          list(
+            group_a    = pr$group_a,
+            group_b    = pr$group_b,
+            prior_odds = prior_odds,
+            post_odds  = post_odds,
+            bf         = .banova_recode_bf(pr$log_bf, opts$bayes_factor_type),
+            error_pct  = pr$error_pct
+          )
+        })
+      }
       if (length(ph_rows) > 0L) {
         report$table(
           sprintf("posthoc/%s", sv),

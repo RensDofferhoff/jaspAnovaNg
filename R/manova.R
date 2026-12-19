@@ -27,22 +27,20 @@ ManovaOptions <- jaspNg::jasp_options(
 )
 
 .manova_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(dep_mat, fac_df, term_list, term_labels, tests, include_intercept,
-           want_anova, want_boxm, want_shapiro) {
+  function(dep_mat, fac_df, term_list, tests, include_intercept, want_anova) {
     rhs <- paste(vapply(term_list, .term_formula_str, character(1L)), collapse = " + ")
     form <- stats::terms(stats::as.formula(paste("dep_mat ~", rhs)), keep.order = TRUE)
     env <- list2env(as.list(fac_df), parent = baseenv())
     env$dep_mat <- dep_mat
     environment(form) <- env
     fit <- stats::aov(form, data = fac_df)
-    attr(fit$terms, "term.labels") <- term_labels
 
     # Multivariate tests
     mv_out <- list()
     for (tt in tests) {
       sm <- stats::summary.manova(fit, test = tt, intercept = isTRUE(include_intercept))
       st <- sm$stats
-      rn <- rownames(st)
+      rn <- trimws(rownames(st))
       rows <- vector("list", length(rn))
       for (i in seq_along(rn)) {
         is_res <- identical(rn[i], "Residuals")
@@ -86,43 +84,42 @@ ManovaOptions <- jaspNg::jasp_options(
       }
     }
 
+    list(manova = mv_out, anova = uni_out)
+  }
+
+.manova_boxm_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(dep_mat, fac_df) {
     # Box's M test (exact biotools / Classic manova.R formula)
-    boxm <- NULL
-    if (isTRUE(want_boxm)) {
-      grp <- factor(apply(as.matrix(fac_df), 1L, function(r) paste0(r, collapse = "")))
-      p_dim <- ncol(dep_mat)
-      nlev <- nlevels(grp)
-      lev <- levels(grp)
-      dfs <- as.numeric(tapply(grp, grp, length)) - 1
-      if (nlev >= 2L && all(dfs >= p_dim)) {
-        mats <- lapply(lev, function(lv) stats::cov(dep_mat[grp == lv, , drop = FALSE]))
-        aux <- Map(`*`, mats, dfs)
-        pooled <- Reduce(`+`, aux) / sum(dfs)
-        logdet <- vapply(mats, function(m) log(det(m)), numeric(1L))
-        minus2logM <- sum(dfs) * log(det(pooled)) - sum(logdet * dfs)
-        co <- (((2 * p_dim^2) + (3 * p_dim) - 1) / (6 * (p_dim + 1) * (nlev - 1))) *
-              (sum(1 / dfs) - (1 / sum(dfs)))
-        chi_sq <- as.numeric(minus2logM * (1 - co))
-        df_b <- as.integer((choose(p_dim, 2) + p_dim) * (nlev - 1))
-        p_b <- as.numeric(stats::pchisq(chi_sq, df_b, lower.tail = FALSE))
-        boxm <- list(chi_sq = chi_sq, df = df_b, p = p_b)
-      } else {
-        boxm <- list(chi_sq = NA_real_, df = NA_integer_, p = NA_real_)
-      }
+    grp <- factor(apply(as.matrix(fac_df), 1L, function(r) paste0(r, collapse = "")))
+    p_dim <- ncol(dep_mat)
+    nlev <- nlevels(grp)
+    lev <- levels(grp)
+    dfs <- as.numeric(tapply(grp, grp, length)) - 1
+    if (nlev >= 2L && all(dfs >= p_dim)) {
+      mats <- lapply(lev, function(lv) stats::cov(dep_mat[grp == lv, , drop = FALSE]))
+      aux <- Map(`*`, mats, dfs)
+      pooled <- Reduce(`+`, aux) / sum(dfs)
+      logdet <- vapply(mats, function(m) log(det(m)), numeric(1L))
+      minus2logM <- sum(dfs) * log(det(pooled)) - sum(logdet * dfs)
+      co <- (((2 * p_dim^2) + (3 * p_dim) - 1) / (6 * (p_dim + 1) * (nlev - 1))) *
+            (sum(1 / dfs) - (1 / sum(dfs)))
+      chi_sq <- as.numeric(minus2logM * (1 - co))
+      df_b <- as.integer((choose(p_dim, 2) + p_dim) * (nlev - 1))
+      p_b <- as.numeric(stats::pchisq(chi_sq, df_b, lower.tail = FALSE))
+      list(chi_sq = chi_sq, df = df_b, p = p_b)
+    } else {
+      list(chi_sq = NA_real_, df = NA_integer_, p = NA_real_)
     }
+  }
 
-    # Multivariate Shapiro-Wilk test
-    mshapiro <- NULL
-    if (isTRUE(want_shapiro)) {
-      sh <- tryCatch(mvShapiroTest::mvShapiro.Test(dep_mat), error = function(e) NULL)
-      if (!is.null(sh)) {
-        mshapiro <- list(w = as.numeric(sh$statistic), p = as.numeric(sh$p.value))
-      } else {
-        mshapiro <- list(w = NA_real_, p = NA_real_)
-      }
+.manova_shapiro_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(dep_mat) {
+    sh <- tryCatch(mvShapiroTest::mvShapiro.Test(dep_mat), error = function(e) NULL)
+    if (!is.null(sh)) {
+      list(w = as.numeric(sh$statistic), p = as.numeric(sh$p.value))
+    } else {
+      list(w = NA_real_, p = NA_real_)
     }
-
-    list(manova = mv_out, anova = uni_out, boxm = boxm, shapiro = mshapiro)
   }
 
 #' Classical MANOVA (`jaspAnovaNg`).
@@ -166,11 +163,14 @@ Manova <- jaspNg::jasp_analysis(
   }
 
   dep_mat <- as.matrix(df[, opts$dependent, drop = FALSE])
-  colnames(dep_mat) <- vapply(opts$dependent, function(x) data$display_name(x), character(1L))
   fac_df <- df[, opts$fixed_factors, drop = FALSE]
 
   term_comps <- lapply(terms_parsed, `[[`, "components")
-  term_lbls  <- vapply(term_comps, function(c) .term_display_str(c, data), character(1L))
+  decode_case_lbl <- function(raw_case) {
+    if (raw_case %in% c("(Intercept)", "Residuals")) return(raw_case)
+    parts <- strsplit(gsub("`", "", raw_case, fixed = TRUE), ":", fixed = TRUE)[[1L]]
+    .term_display_str(trimws(parts), data)
+  }
 
   all_tests <- c("Pillai", "Wilks", "Hotelling-Lawley", "Roy")
   sel_tests <- all_tests[c(isTRUE(opts$test_pillai), isTRUE(opts$test_wilks),
@@ -181,12 +181,9 @@ Manova <- jaspNg::jasp_analysis(
     dep_mat           = dep_mat,
     fac_df            = fac_df,
     term_list         = term_comps,
-    term_labels       = term_lbls,
     tests             = sel_tests,
     include_intercept = opts$include_intercept,
-    want_anova        = opts$anova_tables,
-    want_boxm         = opts$box_m_test,
-    want_shapiro      = opts$shapiro_test
+    want_anova        = opts$anova_tables
   )
 
   stat_titles <- c(
@@ -203,11 +200,13 @@ Manova <- jaspNg::jasp_analysis(
       jaspNg::jasp_col("df_den", "Den df", "number"),
       jaspNg::jasp_col("p", "p", "pvalue")
     )
-    rows <- res$manova[[tt]]
+    rows <- lapply(res$manova[[tt]], function(r) {
+      r$cases <- decode_case_lbl(r$cases)
+      if (!isTRUE(opts$vovk_sellke)) r$mpr <- NULL
+      r
+    })
     if (isTRUE(opts$vovk_sellke)) {
       cols <- c(cols, list(jaspNg::jasp_col("mpr", "VS-MPR", "number")))
-    } else {
-      rows <- lapply(rows, function(r) { r$mpr <- NULL; r })
     }
     report$table(sprintf("manova/%s", tt), sprintf("MANOVA: %s Test", tt), columns = cols, rows = rows)
   }
@@ -215,6 +214,7 @@ Manova <- jaspNg::jasp_analysis(
   if (isTRUE(opts$anova_tables) && length(res$anova) > 0L) {
     for (nm in names(res$anova)) {
       clean_nm <- trimws(sub("^\\s*Response\\s+", "", nm))
+      disp_nm <- tryCatch(data$display_name(clean_nm), error = function(e) clean_nm)
       cols <- list(
         jaspNg::jasp_col("cases", "Cases", "string"),
         jaspNg::jasp_col("sum_sq", "Sum of Squares", "number"),
@@ -223,17 +223,20 @@ Manova <- jaspNg::jasp_analysis(
         jaspNg::jasp_col("f_val", "F", "number"),
         jaspNg::jasp_col("p", "p", "pvalue")
       )
-      rows <- res$anova[[nm]]
+      rows <- lapply(res$anova[[nm]], function(r) {
+        r$cases <- decode_case_lbl(r$cases)
+        if (!isTRUE(opts$vovk_sellke)) r$mpr <- NULL
+        r
+      })
       if (isTRUE(opts$vovk_sellke)) {
         cols <- c(cols, list(jaspNg::jasp_col("mpr", "VS-MPR", "number")))
-      } else {
-        rows <- lapply(rows, function(r) { r$mpr <- NULL; r })
       }
-      report$table(sprintf("anova/%s", clean_nm), sprintf("ANOVA: %s", clean_nm), columns = cols, rows = rows)
+      report$table(sprintf("anova/%s", jaspNg::jasp_slug_id(clean_nm)), sprintf("ANOVA: %s", disp_nm), columns = cols, rows = rows)
     }
   }
 
-  if (isTRUE(opts$box_m_test) && !is.null(res$boxm)) {
+  if (isTRUE(opts$box_m_test)) {
+    boxm <- .manova_boxm_step(dep_mat = dep_mat, fac_df = fac_df)
     report$table(
       "assumptions/boxm", "Box's M-test for Homogeneity of Covariance Matrices",
       columns = list(
@@ -241,18 +244,19 @@ Manova <- jaspNg::jasp_analysis(
         jaspNg::jasp_col("df", "df", "int"),
         jaspNg::jasp_col("p", "p", "pvalue")
       ),
-      rows = list(res$boxm)
+      rows = list(boxm)
     )
   }
 
-  if (isTRUE(opts$shapiro_test) && !is.null(res$shapiro)) {
+  if (isTRUE(opts$shapiro_test)) {
+    mshapiro <- .manova_shapiro_step(dep_mat = dep_mat)
     report$table(
       "assumptions/shapiro", "Shapiro-Wilk Test for Multivariate Normality",
       columns = list(
         jaspNg::jasp_col("w", "Shapiro-Wilk", "number"),
         jaspNg::jasp_col("p", "p", "pvalue")
       ),
-      rows = list(res$shapiro)
+      rows = list(mshapiro)
     )
   }
 

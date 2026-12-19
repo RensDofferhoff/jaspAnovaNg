@@ -151,6 +151,42 @@
   paste(sort(trimws(parts)), collapse = ":")
 }
 
+.anova_strip_formula_envs <- function(x, depth = 0L) {
+  if (depth > 8L || is.null(x)) return(x)
+  if (inherits(x, "formula") || inherits(x, "terms")) {
+    attr(x, ".Environment") <- baseenv()
+    if (inherits(x, "formula")) environment(x) <- baseenv()
+  }
+  if (is.call(x)) {
+    for (i in seq_along(x)) {
+      el <- x[[i]]
+      if (missing(el) || identical(el, quote(expr = ))) next
+      if (inherits(el, "formula") || inherits(el, "terms") || is.call(el)) {
+        x[[i]] <- .anova_strip_formula_envs(el, depth + 1L)
+      }
+    }
+  } else if (isS4(x)) {
+    for (sn in intersect(methods::slotNames(x), c("model.info", "misc"))) {
+      methods::slot(x, sn) <- .anova_strip_formula_envs(methods::slot(x, sn), depth + 1L)
+    }
+  } else if (is.list(x) && !is.data.frame(x)) {
+    for (i in seq_along(x)) {
+      el <- x[[i]]
+      if (!is.null(el)) x[[i]] <- .anova_strip_formula_envs(el, depth + 1L)
+    }
+  } else if (is.data.frame(x)) {
+    mt <- attr(x, "terms")
+    if (!is.null(mt)) attr(x, "terms") <- .anova_strip_formula_envs(mt, depth + 1L)
+  }
+  ats <- attributes(x)
+  if (!is.null(ats)) {
+    for (nm in intersect(names(ats), c("terms", "formula", "call"))) {
+      attr(x, nm) <- .anova_strip_formula_envs(ats[[nm]], depth + 1L)
+    }
+  }
+  x
+}
+
 .descriptives_grouped_df <- function(y, fac_df, ci_level = 0.95) {
   if (ncol(fac_df) == 0L) {
     ok <- is.finite(y); y <- y[ok]; n <- length(y)

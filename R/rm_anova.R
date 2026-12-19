@@ -217,38 +217,42 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   }
 }
 
-.rm_fit_afex <- function(long_df, within_safe_terms, between_safe_terms, sum_of_squares, pool_followup) {
+.rm_fit_afex <- function(long_df, within_safe_terms, between_safe_terms, ss_type, pool_followup) {
   old_contr <- options(contrasts = c("contr.sum", "contr.poly"))
   on.exit(options(old_contr), add = TRUE)
   followup_type <- if (isTRUE(pool_followup)) "univariate" else "multivariate"
-  afex::afex_options(
+  old_afex <- afex::afex_options(
     check_contrasts = TRUE, correction_aov = "GG",
     emmeans_model = followup_type, es_aov = "ges", factorize = FALSE,
     return_aov = "afex_aov", set_data_arg = FALSE, type = 3
   )
+  on.exit(afex::afex_options(old_afex), add = TRUE)
   form <- .rm_build_afex_formula(within_safe_terms, between_safe_terms)
-  ss_type <- if (identical(sum_of_squares, "type2")) 2 else 3
   fit <- suppressMessages(suppressWarnings(
-    afex::aov_car(form, data = long_df, type = ss_type, factorize = FALSE,
+    afex::aov_car(form, data = long_df, type = as.integer(ss_type), factorize = FALSE,
                   include_aov = isTRUE(pool_followup))
   ))
-  list(fit = fit, form = form)
+  list(
+    fit  = .anova_strip_formula_envs(fit),
+    form = .anova_strip_formula_envs(form)
+  )
 }
 
-.rm_anova_core_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(long_df, wide_df, rm_cells, rm_safe, bt_safe, cv_safe,
-           within_safe_terms, between_safe_terms,
-           sum_of_squares, ci_level, pool_followup,
-           want_none, want_gg, want_hf, want_levene) {
-    built <- .rm_fit_afex(long_df, within_safe_terms, between_safe_terms, sum_of_squares, pool_followup)
-    fit <- built$fit
+.rm_fit_afex_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(long_df, within_safe_terms, between_safe_terms, ss_type, pool_followup) {
+    .rm_fit_afex(long_df, within_safe_terms, between_safe_terms, ss_type, pool_followup)
+  }
+
+.rm_anova_tables_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(afex_res, long_df, rm_safe, within_safe_terms, sum_of_squares) {
+    fit <- afex_res$fit
     sm <- suppressWarnings(summary(fit))
     uni <- as.data.frame(unclass(sm$univariate.tests))
     rownames(uni) <- trimws(rownames(uni))
 
     # Type I override (matches Classic anovarepeatedmeasures.R L296-316)
     if (identical(sum_of_squares, "type1")) {
-      aov1 <- summary(stats::aov(built$form, data = long_df), expand.split = FALSE)
+      aov1 <- summary(stats::aov(afex_res$form, data = long_df), expand.split = FALSE)
       for (sub in unlist(aov1, recursive = FALSE)) {
         rownames(sub) <- trimws(rownames(sub))
         for (term in rownames(sub)[-nrow(sub)]) {
@@ -267,23 +271,9 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
     intercept_row <- uni["(Intercept)", , drop = FALSE]
     uni_no_int <- uni[rownames(uni) != "(Intercept)", , drop = FALSE]
 
-    # Effect sizes
-    eta_df  <- tryCatch(suppressMessages(effectsize::eta_squared(fit, ci = ci_level, partial = FALSE, alternative = "two.sided")), error = function(e) NULL)
-    peta_df <- tryCatch(suppressMessages(effectsize::eta_squared(fit, ci = ci_level, partial = TRUE, alternative = "two.sided")), error = function(e) NULL)
-    omg_df  <- tryCatch(suppressMessages(effectsize::omega_squared(fit, ci = ci_level, partial = FALSE, alternative = "two.sided")), error = function(e) NULL)
-    pomg_df <- tryCatch(suppressMessages(effectsize::omega_squared(fit, ci = ci_level, partial = TRUE, alternative = "two.sided")), error = function(e) NULL)
     ges_tab <- fit$anova_table
     ges_rn_canon <- vapply(rownames(ges_tab), .term_key_canon, character(1L))
 
-    es_lookup <- function(df_es, rn) {
-      if (is.null(df_es) || nrow(df_es) == 0L) return(c(NA_real_, NA_real_, NA_real_))
-      pc <- vapply(as.character(df_es$Parameter), .term_key_canon, character(1L))
-      k <- match(.term_key_canon(rn), pc)
-      if (is.na(k)) return(c(NA_real_, NA_real_, NA_real_))
-      c(as.numeric(df_es[[2L]][k]), as.numeric(df_es$CI_low[k]), as.numeric(df_es$CI_high[k]))
-    }
-
-    # Partition rows into Within vs Between terms (within contains any rm_safe variable)
     rn_all <- rownames(uni_no_int)
     is_within <- vapply(rn_all, function(r) {
       parts <- strsplit(r, ":", fixed = TRUE)[[1L]]
@@ -306,150 +296,58 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
       c(gg = min(as.numeric(adj_df[k, "GG eps"]), 1), hf = min(as.numeric(adj_df[k, "HF eps"]), 1))
     }
 
-    # Build Within Subjects rows grouped by within error stratum
+    # Uncorrected Within Subjects base grouped by within error stratum
     within_rn <- rn_all[is_within]
     within_stratum <- vapply(within_rn, function(r) {
       parts <- strsplit(r, ":", fixed = TRUE)[[1L]]
       paste(parts[parts %in% rm_safe], collapse = ":")
     }, character(1L))
 
-    within_rows <- list()
-    seen_strata <- unique(within_stratum)
-    corrs <- c(
-      if (isTRUE(want_none)) "None",
-      if (isTRUE(want_gg))   "Greenhouse-Geisser",
-      if (isTRUE(want_hf))   "Huynh-Feldt"
-    )
-    if (length(corrs) == 0L) corrs <- "None"
-
-    for (st in seen_strata) {
+    within_strata <- lapply(unique(within_stratum), function(st) {
       st_terms <- within_rn[within_stratum == st]
-      for (tr in st_terms) {
+      term_items <- lapply(st_terms, function(tr) {
         row_u <- uni_no_int[tr, , drop = FALSE]
-        ss <- as.numeric(row_u[["Sum Sq"]])
-        ndf <- as.numeric(row_u[["num Df"]])
-        ddf <- as.numeric(row_u[["den Df"]])
-        fv <- as.numeric(row_u[["F value"]])
-        pv <- as.numeric(row_u[["Pr(>F)"]])
-        e1 <- es_lookup(eta_df, tr)
-        e2 <- es_lookup(peta_df, tr)
-        o1 <- es_lookup(omg_df, tr)
-        o2 <- es_lookup(pomg_df, tr)
         gk <- match(.term_key_canon(tr), ges_rn_canon)
-        ges_v <- if (!is.na(gk)) as.numeric(ges_tab[gk, "ges"]) else NA_real_
         eps_v <- lookup_adj(tr)
-
-        for (cc in corrs) {
-          eps <- if (identical(cc, "Greenhouse-Geisser")) eps_v["gg"]
-                 else if (identical(cc, "Huynh-Feldt")) eps_v["hf"]
-                 else 1.0
-          ndf_c <- if (identical(cc, "None")) ndf else ndf * eps
-          ddf_c <- if (identical(cc, "None")) ddf else ddf * eps
-          ms_c  <- if (is.finite(ndf_c) && ndf_c > 0) ss / ndf_c else NA_real_
-          pv_c  <- if (identical(cc, "None")) pv
-                   else if (is.finite(ndf_c) && is.finite(ddf_c)) stats::pf(fv, ndf_c, ddf_c, lower.tail = FALSE)
-                   else NA_real_
-          within_rows[[length(within_rows) + 1L]] <- list(
-            term_safe     = tr,
-            correction    = cc,
-            sum_sq        = ss,
-            df            = as.numeric(ndf_c),
-            mean_sq       = as.numeric(ms_c),
-            f_val         = fv,
-            p             = as.numeric(pv_c),
-            mpr           = .vovk_sellke_mpr_a(pv_c),
-            eta           = e1[1L],
-            partial_eta   = e2[1L],
-            partial_eta_lo = e2[2L],
-            partial_eta_hi = e2[3L],
-            omega         = if (is.finite(o1[1L])) max(o1[1L], 0) else NA_real_,
-            partial_omega = if (is.finite(o2[1L])) max(o2[1L], 0) else NA_real_,
-            gen_eta       = ges_v
-          )
-        }
-      }
-      # Stratum Residuals row(s)
-      first_u <- uni_no_int[st_terms[1L], , drop = FALSE]
-      err_ss <- as.numeric(first_u[["Error SS"]])
-      err_df <- as.numeric(first_u[["den Df"]])
-      eps_r  <- lookup_adj(st_terms[1L])
-      for (cc in corrs) {
-        eps <- if (identical(cc, "Greenhouse-Geisser")) eps_r["gg"]
-               else if (identical(cc, "Huynh-Feldt")) eps_r["hf"]
-               else 1.0
-        df_r <- if (identical(cc, "None")) err_df else err_df * eps
-        ms_r <- if (is.finite(df_r) && df_r > 0) err_ss / df_r else NA_real_
-        within_rows[[length(within_rows) + 1L]] <- list(
-          term_safe     = "Residuals",
-          correction    = cc,
-          sum_sq        = err_ss,
-          df            = as.numeric(df_r),
-          mean_sq       = as.numeric(ms_r),
-          f_val         = NA_real_,
-          p             = NA_real_,
-          mpr           = NA_real_,
-          eta           = NA_real_,
-          partial_eta   = NA_real_,
-          partial_eta_lo = NA_real_,
-          partial_eta_hi = NA_real_,
-          omega         = NA_real_,
-          partial_omega = NA_real_,
-          gen_eta       = NA_real_
+        list(
+          term_safe = tr,
+          sum_sq    = as.numeric(row_u[["Sum Sq"]]),
+          num_df    = as.numeric(row_u[["num Df"]]),
+          den_df    = as.numeric(row_u[["den Df"]]),
+          f_val     = as.numeric(row_u[["F value"]]),
+          p         = as.numeric(row_u[["Pr(>F)"]]),
+          gen_eta   = if (!is.na(gk)) as.numeric(ges_tab[gk, "ges"]) else NA_real_,
+          eps_gg    = as.numeric(eps_v["gg"]),
+          eps_hf    = as.numeric(eps_v["hf"])
         )
-      }
-    }
-
-    # Build Between Subjects rows
-    between_rn <- rn_all[!is_within]
-    between_rows <- list()
-    for (tr in between_rn) {
-      row_u <- uni_no_int[tr, , drop = FALSE]
-      ss <- as.numeric(row_u[["Sum Sq"]])
-      ndf <- as.numeric(row_u[["num Df"]])
-      fv <- as.numeric(row_u[["F value"]])
-      pv <- as.numeric(row_u[["Pr(>F)"]])
-      e1 <- es_lookup(eta_df, tr)
-      e2 <- es_lookup(peta_df, tr)
-      o1 <- es_lookup(omg_df, tr)
-      o2 <- es_lookup(pomg_df, tr)
-      gk <- match(.term_key_canon(tr), ges_rn_canon)
-      ges_v <- if (!is.na(gk)) as.numeric(ges_tab[gk, "ges"]) else NA_real_
-      between_rows[[length(between_rows) + 1L]] <- list(
-        term_safe     = tr,
-        sum_sq        = ss,
-        df            = ndf,
-        mean_sq       = ss / ndf,
-        f_val         = fv,
-        p             = pv,
-        mpr           = .vovk_sellke_mpr_a(pv),
-        eta           = e1[1L],
-        partial_eta   = e2[1L],
-        partial_eta_lo = e2[2L],
-        partial_eta_hi = e2[3L],
-        omega         = if (is.finite(o1[1L])) max(o1[1L], 0) else NA_real_,
-        partial_omega = if (is.finite(o2[1L])) max(o2[1L], 0) else NA_real_,
-        gen_eta       = ges_v
+      })
+      first_u <- uni_no_int[st_terms[1L], , drop = FALSE]
+      eps_r <- lookup_adj(st_terms[1L])
+      list(
+        terms  = term_items,
+        err_ss = as.numeric(first_u[["Error SS"]]),
+        err_df = as.numeric(first_u[["den Df"]]),
+        eps_gg = as.numeric(eps_r["gg"]),
+        eps_hf = as.numeric(eps_r["hf"])
       )
-    }
-    # Between Residuals row (from intercept row's Error SS & den Df)
+    })
+
+    # Between Subjects base
+    between_rn <- rn_all[!is_within]
+    between_terms <- lapply(between_rn, function(tr) {
+      row_u <- uni_no_int[tr, , drop = FALSE]
+      gk <- match(.term_key_canon(tr), ges_rn_canon)
+      list(
+        term_safe = tr,
+        sum_sq    = as.numeric(row_u[["Sum Sq"]]),
+        num_df    = as.numeric(row_u[["num Df"]]),
+        f_val     = as.numeric(row_u[["F value"]]),
+        p         = as.numeric(row_u[["Pr(>F)"]]),
+        gen_eta   = if (!is.na(gk)) as.numeric(ges_tab[gk, "ges"]) else NA_real_
+      )
+    })
     b_err_ss <- as.numeric(intercept_row[["Error SS"]])
     b_err_df <- as.numeric(intercept_row[["den Df"]])
-    between_rows[[length(between_rows) + 1L]] <- list(
-      term_safe     = "Residuals",
-      sum_sq        = b_err_ss,
-      df            = b_err_df,
-      mean_sq       = b_err_ss / b_err_df,
-      f_val         = NA_real_,
-      p             = NA_real_,
-      mpr           = NA_real_,
-      eta           = NA_real_,
-      partial_eta   = NA_real_,
-      partial_eta_lo = NA_real_,
-      partial_eta_hi = NA_real_,
-      omega         = NA_real_,
-      partial_omega = NA_real_,
-      gen_eta       = NA_real_
-    )
 
     # Sphericity table (pure within terms that have > 2 levels)
     sph_rows <- list()
@@ -484,155 +382,97 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
       }
     }
 
-    # Levene's test per RM cell (requires between-subjects factors)
-    levene_rows <- NULL
-    if (isTRUE(want_levene) && length(bt_safe) > 0L) {
-      bt_orig <- names(bt_safe)
-      cv_orig <- names(cv_safe)
-      inter <- paste(vapply(bt_orig, .bt, character(1L)), collapse = ":")
-      levene_rows <- list()
-      for (cell in rm_cells) {
-        rhs_d <- if (length(cv_orig) > 0L) {
-          paste(c(inter, vapply(cv_orig, .bt, character(1L))), collapse = " + ")
-        } else inter
-        d_aov <- stats::aov(stats::as.formula(paste(.bt(cell), "~", rhs_d)), data = wide_df)
-        tmp_df <- wide_df
-        tmp_df$.jasp_abs_res <- abs(stats::residuals(d_aov))
-        lv <- summary(stats::aov(stats::as.formula(paste(".jasp_abs_res ~", inter)), data = tmp_df))[[1L]]
-        p_lv <- as.numeric(lv[["Pr(>F)"]][1L])
-        levene_rows[[length(levene_rows) + 1L]] <- list(
-          cell = cell,
-          f_val = as.numeric(lv[["F value"]][1L]),
-          df1 = as.integer(lv[["Df"]][1L]),
-          df2 = as.integer(lv[["Df"]][2L]),
-          p = p_lv,
-          mpr = .vovk_sellke_mpr_a(p_lv)
-        )
-      }
-    }
-
-    # Residuals for Q-Q plot
     resid_vec <- tryCatch(as.numeric(scale(as.numeric(fit$lm$residuals))), error = function(e) NULL)
 
     list(
-      within_rows = within_rows,
-      between_rows = between_rows,
-      sph_rows = sph_rows,
-      levene_rows = levene_rows,
-      resid_vec = resid_vec
+      within_strata = within_strata,
+      between_terms = between_terms,
+      b_err_ss      = b_err_ss,
+      b_err_df      = b_err_df,
+      sph_rows      = sph_rows,
+      resid_vec     = resid_vec
     )
   }
 
-.rm_emmeans_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(long_df, within_safe_terms, between_safe_terms, sum_of_squares, pool_followup,
-           mm_safe_terms, adj_method, ph_safe_terms,
-           want_tukey, want_scheffe, want_bonf, want_holm, want_fdr, ph_ci_lvl,
-           contrasts_spec, c_ci_lvl) {
-    fit <- .rm_fit_afex(long_df, within_safe_terms, between_safe_terms, sum_of_squares, pool_followup)$fit
+.rm_effect_sizes_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(afex_res, ci_level) {
+    fit <- afex_res$fit
+    list(
+      eta_df  = tryCatch(suppressMessages(effectsize::eta_squared(fit, ci = ci_level, partial = FALSE, alternative = "two.sided")), error = function(e) NULL),
+      peta_df = tryCatch(suppressMessages(effectsize::eta_squared(fit, ci = ci_level, partial = TRUE, alternative = "two.sided")), error = function(e) NULL),
+      omg_df  = tryCatch(suppressMessages(effectsize::omega_squared(fit, ci = ci_level, partial = FALSE, alternative = "two.sided")), error = function(e) NULL),
+      pomg_df = tryCatch(suppressMessages(effectsize::omega_squared(fit, ci = ci_level, partial = TRUE, alternative = "two.sided")), error = function(e) NULL)
+    )
+  }
 
-    # Marginal means
-    mm_out <- list()
-    for (vars in mm_safe_terms) {
-      form <- stats::as.formula(paste("~", paste(vars, collapse = ":")))
-      em <- suppressMessages(emmeans::emmeans(fit, form))
-      sm <- as.data.frame(summary(em, adjust = adj_method, infer = c(TRUE, TRUE), level = 0.95))
-      if (length(vars) > 1L) {
-        ord_cols <- lapply(vars, function(v) match(as.character(sm[[v]]), levels(long_df[[v]])))
-        sm <- sm[do.call(order, ord_cols), , drop = FALSE]
-      }
-      rows <- lapply(seq_len(nrow(sm)), function(r) {
-        ro <- list()
-        for (v in vars) ro[[v]] <- as.character(sm[[v]][r])
-        ro$lsmean  <- as.numeric(sm$emmean[r])
-        ro$se      <- as.numeric(sm$SE[r])
-        ro$df      <- as.numeric(sm$df[r])
-        ro$ci_lo   <- as.numeric(sm$lower.CL[r])
-        ro$ci_hi   <- as.numeric(sm$upper.CL[r])
-        ro$t_ratio <- as.numeric(sm$t.ratio[r])
-        ro$p       <- as.numeric(sm$p.value[r])
-        ro
-      })
-      mm_out[[length(mm_out) + 1L]] <- list(vars = vars, rows = rows)
-    }
+.rm_levene_cell_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(wide_sub, cell, bt_orig, cv_orig) {
+    inter <- paste(vapply(bt_orig, .bt, character(1L)), collapse = ":")
+    rhs_d <- if (length(cv_orig) > 0L) {
+      paste(c(inter, vapply(cv_orig, .bt, character(1L))), collapse = " + ")
+    } else inter
+    d_aov <- stats::aov(stats::as.formula(paste(.bt(cell), "~", rhs_d)), data = wide_sub)
+    tmp_df <- wide_sub
+    tmp_df$.jasp_abs_res <- abs(stats::residuals(d_aov))
+    lv <- summary(stats::aov(stats::as.formula(paste(".jasp_abs_res ~", inter)), data = tmp_df))[[1L]]
+    p_lv <- as.numeric(lv[["Pr(>F)"]][1L])
+    list(
+      cell  = cell,
+      f_val = as.numeric(lv[["F value"]][1L]),
+      df1   = as.integer(lv[["Df"]][1L]),
+      df2   = as.integer(lv[["Df"]][2L]),
+      p     = p_lv,
+      mpr   = .vovk_sellke_mpr_a(p_lv)
+    )
+  }
 
-    # Post hoc
-    ph_out <- list()
-    for (vars in ph_safe_terms) {
-      form <- stats::as.formula(paste("~", paste(vars, collapse = ":")))
-      em <- suppressMessages(emmeans::emmeans(fit, form))
-      pw <- suppressMessages(emmeans::contrast(em, method = "pairwise"))
-      sm_base <- as.data.frame(summary(pw, adjust = "holm", infer = c(TRUE, TRUE), level = ph_ci_lvl))
-      clean_ab <- .emmeans_pairwise_labels(em, pw, vars)
-      p_holm    <- if (isTRUE(want_holm))    as.numeric(sm_base$p.value) else NULL
-      p_tukey   <- if (isTRUE(want_tukey))   as.numeric(as.data.frame(summary(pw, adjust = "tukey"))$p.value) else NULL
-      p_scheffe <- if (isTRUE(want_scheffe)) as.numeric(as.data.frame(summary(pw, adjust = "scheffe"))$p.value) else NULL
-      p_bonf    <- if (isTRUE(want_bonf))    as.numeric(as.data.frame(summary(pw, adjust = "bonferroni"))$p.value) else NULL
-      p_fdr     <- if (isTRUE(want_fdr))     as.numeric(as.data.frame(summary(pw, adjust = "fdr"))$p.value) else NULL
+.rm_emmeans <- function(fit, form, followup_type) {
+  if (identical(followup_type, "univariate") && !is.null(fit$data$long)) {
+    suppressMessages(emmeans::emmeans(fit, form, model = followup_type, data = fit$data$long))
+  } else {
+    suppressMessages(emmeans::emmeans(fit, form, model = followup_type))
+  }
+}
 
-      rows <- lapply(seq_len(nrow(sm_base)), function(r) {
-        ro <- list(
-          contrast_a = clean_ab$a[r],
-          contrast_b = clean_ab$b[r],
-          estimate   = as.numeric(sm_base$estimate[r]),
-          ci_lo      = as.numeric(sm_base$lower.CL[r]),
-          ci_hi      = as.numeric(sm_base$upper.CL[r]),
-          se         = as.numeric(sm_base$SE[r]),
-          df         = as.numeric(sm_base$df[r]),
-          t_ratio    = as.numeric(sm_base$t.ratio[r])
-        )
-        if (!is.null(p_tukey))   ro$p_tukey   <- p_tukey[r]
-        if (!is.null(p_scheffe)) ro$p_scheffe <- p_scheffe[r]
-        if (!is.null(p_bonf))    ro$p_bonf    <- p_bonf[r]
-        if (!is.null(p_holm))    ro$p_holm    <- p_holm[r]
-        if (!is.null(p_fdr))     ro$p_fdr     <- p_fdr[r]
-        ro
-      })
-      ph_out[[length(ph_out) + 1L]] <- list(vars = vars, rows = rows)
-    }
+.rm_mm_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(afex_res, vars, pool_followup) {
+    followup_type <- if (isTRUE(pool_followup)) "univariate" else "multivariate"
+    form <- stats::as.formula(paste("~", paste(vars, collapse = ":")), env = baseenv())
+    em <- .rm_emmeans(afex_res$fit, form, followup_type)
+    .anova_strip_formula_envs(em)
+  }
 
-    # Contrasts
-    rm_sigma <- tryCatch(sqrt(mean(stats::sigma(fit$lm)^2)), error = function(e) NA_real_)
-    rm_edf   <- tryCatch(stats::df.residual(fit$lm), error = function(e) NA_real_)
-    c_out <- list()
-    for (cs in contrasts_spec) {
-      v <- cs$variable
-      ct <- cs$contrast
-      if (!(v %in% names(long_df))) next
-      lvls <- levels(long_df[[v]])
-      cmat <- .anova_build_contrast_matrix(lvls, ct)
-      if (is.null(cmat)) next
-      em <- suppressMessages(emmeans::emmeans(fit, stats::as.formula(paste("~", v))))
-      clist <- lapply(seq_len(ncol(cmat)), function(j) as.numeric(cmat[, j]))
-      names(clist) <- colnames(cmat)
-      sm <- as.data.frame(summary(emmeans::contrast(em, method = clist), infer = c(TRUE, TRUE), level = c_ci_lvl))
-      es_df <- if (is.finite(rm_sigma) && rm_sigma > 0 && is.finite(rm_edf)) {
-        tryCatch(
-          as.data.frame(suppressMessages(emmeans::eff_size(
-            em, sigma = rm_sigma, edf = rm_edf,
-            method = .anova_normalize_contrast_coefs(clist), level = c_ci_lvl
-          ))),
-          error = function(e) NULL
-        )
-      } else NULL
-      rows <- lapply(seq_len(nrow(sm)), function(r) {
-        list(
-          comparison = as.character(sm$contrast[r]),
-          estimate   = as.numeric(sm$estimate[r]),
-          se         = as.numeric(sm$SE[r]),
-          df         = as.numeric(sm$df[r]),
-          t_ratio    = as.numeric(sm$t.ratio[r]),
-          p          = as.numeric(sm$p.value[r]),
-          ci_lo      = as.numeric(sm$lower.CL[r]),
-          ci_hi      = as.numeric(sm$upper.CL[r]),
-          cohen_d    = if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$effect.size[r]) else NA_real_,
-          cohen_d_lo = if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$lower.CL[r]) else NA_real_,
-          cohen_d_hi = if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$upper.CL[r]) else NA_real_
-        )
-      })
-      c_out[[length(c_out) + 1L]] <- list(variable = v, contrast = ct, rows = rows)
-    }
+.rm_ph_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(afex_res, vars, pool_followup) {
+    followup_type <- if (isTRUE(pool_followup)) "univariate" else "multivariate"
+    form <- stats::as.formula(paste("~", paste(vars, collapse = ":")), env = baseenv())
+    em <- .rm_emmeans(afex_res$fit, form, followup_type)
+    pw <- suppressMessages(emmeans::contrast(em, method = "pairwise"))
+    clean_ab <- .emmeans_pairwise_labels(em, pw, vars)
+    list(
+      pw       = .anova_strip_formula_envs(pw),
+      clean_ab = clean_ab
+    )
+  }
 
-    list(mm = mm_out, ph = ph_out, contrasts = c_out)
+.rm_contrast_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(afex_res, lvls, v, ct, pool_followup) {
+    cmat <- .anova_build_contrast_matrix(lvls, ct)
+    if (is.null(cmat)) return(NULL)
+    followup_type <- if (isTRUE(pool_followup)) "univariate" else "multivariate"
+    em <- .rm_emmeans(afex_res$fit, stats::as.formula(paste("~", v), env = baseenv()), followup_type)
+    clist <- lapply(seq_len(ncol(cmat)), function(j) as.numeric(cmat[, j]))
+    names(clist) <- colnames(cmat)
+    ct_obj <- suppressMessages(emmeans::contrast(em, method = clist))
+    rm_sigma <- tryCatch(sqrt(mean(stats::sigma(afex_res$fit$lm)^2)), error = function(e) NA_real_)
+    rm_edf   <- tryCatch(stats::df.residual(afex_res$fit$lm), error = function(e) NA_real_)
+    list(
+      em       = .anova_strip_formula_envs(em),
+      ct_obj   = .anova_strip_formula_envs(ct_obj),
+      clist    = clist,
+      rm_sigma = rm_sigma,
+      rm_edf   = rm_edf
+    )
   }
 
 .rm_friedman_step <- jaspNg::jasp_step(cache = "auto") %jasp%
@@ -774,15 +614,144 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
   want_hf   <- isTRUE(opts$sphericity_correction_huynh_feldt)
   want_none <- isTRUE(opts$sphericity_correction_none) || (!want_gg && !want_hf)
   es_ci_lvl <- .norm_ci_a(opts$effect_size_ci_level)
+  pool_fu   <- isTRUE(opts$pool_error_term_followup)
+  ss_type   <- if (identical(opts$sum_of_squares, "type2")) 2L else 3L
 
-  core <- .rm_anova_core_step(
-    long_df = long_df, wide_df = wide_df, rm_cells = rm_cells,
-    rm_safe = rm_info$rm_safe, bt_safe = rm_info$bt_safe, cv_safe = rm_info$cv_safe,
-    within_safe_terms = w_safe, between_safe_terms = b_safe,
-    sum_of_squares = opts$sum_of_squares, ci_level = es_ci_lvl,
-    pool_followup = isTRUE(opts$pool_error_term_followup),
-    want_none = want_none, want_gg = want_gg, want_hf = want_hf,
-    want_levene = isTRUE(opts$homogeneity_tests)
+  afex_res <- .rm_fit_afex_step(
+    long_df            = long_df,
+    within_safe_terms  = w_safe,
+    between_safe_terms = b_safe,
+    ss_type            = ss_type,
+    pool_followup      = pool_fu
+  )
+
+  rm_tabs <- .rm_anova_tables_step(
+    afex_res          = afex_res,
+    long_df           = long_df,
+    rm_safe           = rm_info$rm_safe,
+    within_safe_terms = w_safe,
+    sum_of_squares    = opts$sum_of_squares
+  )
+
+  es_res <- if (isTRUE(opts$effect_size_estimates)) {
+    .rm_effect_sizes_step(afex_res = afex_res, ci_level = es_ci_lvl)
+  } else NULL
+
+  es_lookup <- function(df_es, rn) {
+    if (is.null(df_es) || nrow(df_es) == 0L) return(c(NA_real_, NA_real_, NA_real_))
+    pc <- vapply(as.character(df_es$Parameter), .term_key_canon, character(1L))
+    k <- match(.term_key_canon(rn), pc)
+    if (is.na(k)) return(c(NA_real_, NA_real_, NA_real_))
+    c(as.numeric(df_es[[2L]][k]), as.numeric(df_es$CI_low[k]), as.numeric(df_es$CI_high[k]))
+  }
+
+  corrs <- c(
+    if (isTRUE(want_none)) "None",
+    if (isTRUE(want_gg))   "Greenhouse-Geisser",
+    if (isTRUE(want_hf))   "Huynh-Feldt"
+  )
+  if (length(corrs) == 0L) corrs <- "None"
+
+  within_rows <- list()
+  for (st in rm_tabs$within_strata) {
+    for (ti in st$terms) {
+      e1 <- if (!is.null(es_res)) es_lookup(es_res$eta_df, ti$term_safe) else c(NA_real_, NA_real_, NA_real_)
+      e2 <- if (!is.null(es_res)) es_lookup(es_res$peta_df, ti$term_safe) else c(NA_real_, NA_real_, NA_real_)
+      o1 <- if (!is.null(es_res)) es_lookup(es_res$omg_df, ti$term_safe) else c(NA_real_, NA_real_, NA_real_)
+      o2 <- if (!is.null(es_res)) es_lookup(es_res$pomg_df, ti$term_safe) else c(NA_real_, NA_real_, NA_real_)
+      for (cc in corrs) {
+        eps <- if (identical(cc, "Greenhouse-Geisser")) ti$eps_gg
+               else if (identical(cc, "Huynh-Feldt")) ti$eps_hf
+               else 1.0
+        ndf_c <- if (identical(cc, "None")) ti$num_df else ti$num_df * eps
+        ddf_c <- if (identical(cc, "None")) ti$den_df else ti$den_df * eps
+        ms_c  <- if (is.finite(ndf_c) && ndf_c > 0) ti$sum_sq / ndf_c else NA_real_
+        pv_c  <- if (identical(cc, "None")) ti$p
+                 else if (is.finite(ndf_c) && is.finite(ddf_c)) stats::pf(ti$f_val, ndf_c, ddf_c, lower.tail = FALSE)
+                 else NA_real_
+        within_rows[[length(within_rows) + 1L]] <- list(
+          term_safe      = ti$term_safe,
+          correction     = cc,
+          sum_sq         = ti$sum_sq,
+          df             = as.numeric(ndf_c),
+          mean_sq        = as.numeric(ms_c),
+          f_val          = ti$f_val,
+          p              = as.numeric(pv_c),
+          mpr            = .vovk_sellke_mpr_a(pv_c),
+          eta            = e1[1L],
+          partial_eta    = e2[1L],
+          partial_eta_lo = e2[2L],
+          partial_eta_hi = e2[3L],
+          omega          = if (is.finite(o1[1L])) max(o1[1L], 0) else NA_real_,
+          partial_omega  = if (is.finite(o2[1L])) max(o2[1L], 0) else NA_real_,
+          gen_eta        = ti$gen_eta
+        )
+      }
+    }
+    for (cc in corrs) {
+      eps <- if (identical(cc, "Greenhouse-Geisser")) st$eps_gg
+             else if (identical(cc, "Huynh-Feldt")) st$eps_hf
+             else 1.0
+      df_r <- if (identical(cc, "None")) st$err_df else st$err_df * eps
+      ms_r <- if (is.finite(df_r) && df_r > 0) st$err_ss / df_r else NA_real_
+      within_rows[[length(within_rows) + 1L]] <- list(
+        term_safe      = "Residuals",
+        correction     = cc,
+        sum_sq         = st$err_ss,
+        df             = as.numeric(df_r),
+        mean_sq        = as.numeric(ms_r),
+        f_val          = NA_real_,
+        p              = NA_real_,
+        mpr            = NA_real_,
+        eta            = NA_real_,
+        partial_eta    = NA_real_,
+        partial_eta_lo = NA_real_,
+        partial_eta_hi = NA_real_,
+        omega          = NA_real_,
+        partial_omega  = NA_real_,
+        gen_eta        = NA_real_
+      )
+    }
+  }
+
+  between_rows <- list()
+  for (bt in rm_tabs$between_terms) {
+    e1 <- if (!is.null(es_res)) es_lookup(es_res$eta_df, bt$term_safe) else c(NA_real_, NA_real_, NA_real_)
+    e2 <- if (!is.null(es_res)) es_lookup(es_res$peta_df, bt$term_safe) else c(NA_real_, NA_real_, NA_real_)
+    o1 <- if (!is.null(es_res)) es_lookup(es_res$omg_df, bt$term_safe) else c(NA_real_, NA_real_, NA_real_)
+    o2 <- if (!is.null(es_res)) es_lookup(es_res$pomg_df, bt$term_safe) else c(NA_real_, NA_real_, NA_real_)
+    between_rows[[length(between_rows) + 1L]] <- list(
+      term_safe      = bt$term_safe,
+      sum_sq         = bt$sum_sq,
+      df             = bt$num_df,
+      mean_sq        = bt$sum_sq / bt$num_df,
+      f_val          = bt$f_val,
+      p              = bt$p,
+      mpr            = .vovk_sellke_mpr_a(bt$p),
+      eta            = e1[1L],
+      partial_eta    = e2[1L],
+      partial_eta_lo = e2[2L],
+      partial_eta_hi = e2[3L],
+      omega          = if (is.finite(o1[1L])) max(o1[1L], 0) else NA_real_,
+      partial_omega  = if (is.finite(o2[1L])) max(o2[1L], 0) else NA_real_,
+      gen_eta        = bt$gen_eta
+    )
+  }
+  between_rows[[length(between_rows) + 1L]] <- list(
+    term_safe      = "Residuals",
+    sum_sq         = rm_tabs$b_err_ss,
+    df             = rm_tabs$b_err_df,
+    mean_sq        = rm_tabs$b_err_ss / rm_tabs$b_err_df,
+    f_val          = NA_real_,
+    p              = NA_real_,
+    mpr            = NA_real_,
+    eta            = NA_real_,
+    partial_eta    = NA_real_,
+    partial_eta_lo = NA_real_,
+    partial_eta_hi = NA_real_,
+    omega          = NA_real_,
+    partial_omega  = NA_real_,
+    gen_eta        = NA_real_
   )
 
   # 1. Within Subjects Effects table
@@ -805,7 +774,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     if (isTRUE(opts$effect_size_partial_omega_squared)) w_cols <- c(w_cols, list(jaspNg::jasp_col("partial_omega", "\u03C9\u00B2\u209A", "number")))
   }
   wk <- vapply(w_cols, `[[`, character(1L), "key")
-  w_rows_out <- lapply(core$within_rows, function(r) {
+  w_rows_out <- lapply(within_rows, function(r) {
     r$cases <- safe_term_display(r$term_safe)
     r[wk]
   })
@@ -831,7 +800,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     if (isTRUE(opts$effect_size_partial_omega_squared)) b_cols <- c(b_cols, list(jaspNg::jasp_col("partial_omega", "\u03C9\u00B2\u209A", "number")))
   }
   bk <- vapply(b_cols, `[[`, character(1L), "key")
-  b_rows_out <- lapply(core$between_rows, function(r) {
+  b_rows_out <- lapply(between_rows, function(r) {
     r$cases <- safe_term_display(r$term_safe)
     r[bk]
   })
@@ -839,7 +808,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
                footnotes = .make_fn_a(sprintf("Type %s Sum of Squares", ss_roman)))
 
   # 3. Sphericity table
-  if (isTRUE(opts$sphericity_tests) && length(core$sph_rows) > 0L) {
+  if (isTRUE(opts$sphericity_tests) && length(rm_tabs$sph_rows) > 0L) {
     s_cols <- list(
       jaspNg::jasp_col("cases", "Within Subjects Effect", "string"),
       jaspNg::jasp_col("mauchly_w", "Mauchly's W", "number"),
@@ -851,15 +820,21 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
       jaspNg::jasp_col("lb_eps", "Lower Bound \u03B5", "number")
     )
     sk <- vapply(s_cols, `[[`, character(1L), "key")
-    s_rows_out <- lapply(core$sph_rows, function(r) {
+    s_rows_out <- lapply(rm_tabs$sph_rows, function(r) {
       r$cases <- safe_term_display(r$term_safe)
       r[sk]
     })
     report$table("assumptions/sphericity", "Test of Sphericity", columns = s_cols, rows = s_rows_out)
   }
 
-  # 4. Levene's test per RM cell
-  if (isTRUE(opts$homogeneity_tests) && !is.null(core$levene_rows)) {
+  # 4. Levene's test per RM cell (independent per-cell steps decoupled from afex fit)
+  if (isTRUE(opts$homogeneity_tests) && length(rm_info$bt_safe) > 0L) {
+    bt_orig <- names(rm_info$bt_safe)
+    cv_orig <- names(rm_info$cv_safe)
+    levene_rows <- lapply(rm_cells, function(cell) {
+      keep_lv <- unique(c(cell, bt_orig, cv_orig))
+      .rm_levene_cell_step(wide_df[, keep_lv, drop = FALSE], cell, bt_orig, cv_orig)
+    })
     lv_cols <- list(
       jaspNg::jasp_col("cell", "", "string"),
       jaspNg::jasp_col("f_val", "F", "number"),
@@ -869,7 +844,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     )
     if (isTRUE(opts$vovk_sellke)) lv_cols <- c(lv_cols, list(jaspNg::jasp_col("mpr", "VS-MPR", "number")))
     lk <- vapply(lv_cols, `[[`, character(1L), "key")
-    lv_out <- lapply(core$levene_rows, function(r) {
+    lv_out <- lapply(levene_rows, function(r) {
       r$cell <- data$display_name(r$cell)
       r[lk]
     })
@@ -894,7 +869,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     report$table("descriptives", "Descriptives", columns = d_cols, rows = lapply(d_rows, function(r) r[dk]))
   }
 
-  # 6. Marginal Means, Post Hoc, Contrasts via shared afex emmeans step
+  # 6. Marginal Means, Post Hoc, Contrasts — per-item steps reusing cached afex_res via STEP_REF:
   mm_orig <- .parse_term_list(opts$marginal_mean_terms)
   ph_orig <- .parse_term_list(opts$post_hoc_terms)
   c_orig  <- .parse_contrasts(opts$contrasts)
@@ -906,115 +881,183 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     list(variable = if (length(sv) == 1L && !is.na(sv)) sv else "", contrast = cs$contrast)
   }))
 
-  if (length(mm_safe) > 0L || length(ph_safe) > 0L || length(c_safe) > 0L) {
-    ph_ci_lvl <- .norm_ci_a(opts$post_hoc_ci_level)
-    c_ci_lvl  <- .norm_ci_a(opts$contrast_ci_level)
-    em_res <- .rm_emmeans_step(
-      long_df = long_df, within_safe_terms = w_safe, between_safe_terms = b_safe,
-      sum_of_squares = opts$sum_of_squares, pool_followup = isTRUE(opts$pool_error_term_followup),
-      mm_safe_terms = mm_safe, adj_method = opts$marginal_mean_ci_correction,
-      ph_safe_terms = ph_safe,
-      want_tukey = isTRUE(opts$post_hoc_correction_tukey),
-      want_scheffe = isTRUE(opts$post_hoc_correction_scheffe),
-      want_bonf = isTRUE(opts$post_hoc_correction_bonferroni),
-      want_holm = isTRUE(opts$post_hoc_correction_holm),
-      want_fdr = isTRUE(opts$post_hoc_correction_fdr),
-      ph_ci_lvl = ph_ci_lvl,
-      contrasts_spec = c_safe, c_ci_lvl = c_ci_lvl
+  # 6a. Marginal Means (loop outside per term; apply adjust outside)
+  for (vars in mm_safe) {
+    em <- .rm_mm_step(afex_res = afex_res, vars = vars, pool_followup = pool_fu)
+    sm <- as.data.frame(summary(em, adjust = opts$marginal_mean_ci_correction, infer = c(TRUE, TRUE), level = 0.95))
+    if (length(vars) > 1L) {
+      ord_cols <- lapply(vars, function(v) match(as.character(sm[[v]]), levels(long_df[[v]])))
+      sm <- sm[do.call(order, ord_cols), , drop = FALSE]
+    }
+    rows <- lapply(seq_len(nrow(sm)), function(r) {
+      ro <- list()
+      for (v in vars) ro[[v]] <- as.character(sm[[v]][r])
+      ro$lsmean  <- as.numeric(sm$emmean[r])
+      ro$se      <- as.numeric(sm$SE[r])
+      ro$df      <- as.numeric(sm$df[r])
+      ro$ci_lo   <- as.numeric(sm$lower.CL[r])
+      ro$ci_hi   <- as.numeric(sm$upper.CL[r])
+      ro$t_ratio <- as.numeric(sm$t.ratio[r])
+      ro$p       <- as.numeric(sm$p.value[r])
+      ro
+    })
+    t_lbl <- safe_term_display(paste(vars, collapse = ":"))
+    m_cols <- c(
+      lapply(vars, function(v) jaspNg::jasp_col(v, safe_term_display(v), "string")),
+      list(
+        jaspNg::jasp_col("lsmean", "Marginal Mean", "number"),
+        jaspNg::jasp_col("ci_lo", "95% CI Lower", "number"),
+        jaspNg::jasp_col("ci_hi", "95% CI Upper", "number"),
+        jaspNg::jasp_col("se", "SE", "number")
+      )
     )
-
-    for (item in em_res$mm) {
-      t_lbl <- safe_term_display(paste(item$vars, collapse = ":"))
-      m_cols <- c(
-        lapply(item$vars, function(v) jaspNg::jasp_col(v, safe_term_display(v), "string")),
-        list(
-          jaspNg::jasp_col("lsmean", "Marginal Mean", "number"),
-          jaspNg::jasp_col("ci_lo", "95% CI Lower", "number"),
-          jaspNg::jasp_col("ci_hi", "95% CI Upper", "number"),
-          jaspNg::jasp_col("se", "SE", "number")
-        )
-      )
-      if (isTRUE(opts$marginal_mean_compared_to_zero)) {
-        m_cols <- c(m_cols, list(
-          jaspNg::jasp_col("t_ratio", "t", "number"),
-          jaspNg::jasp_col("df", "df", "number"),
-          jaspNg::jasp_col("p", "p", "pvalue")
-        ))
-      }
-      mk <- vapply(m_cols, `[[`, character(1L), "key")
-      report$table(sprintf("marginal_means/%s", paste(item$vars, collapse = "_")),
-                   sprintf("Marginal Means - %s", t_lbl),
-                   columns = m_cols, rows = lapply(item$rows, function(r) r[mk]))
-    }
-
-    ph_pct <- as.integer(round(ph_ci_lvl * 100))
-    for (item in em_res$ph) {
-      t_lbl <- safe_term_display(paste(item$vars, collapse = ":"))
-      p_cols <- list(
-        jaspNg::jasp_col("contrast_a", "", "string"),
-        jaspNg::jasp_col("contrast_b", "", "string"),
-        jaspNg::jasp_col("estimate", "Mean Difference", "number")
-      )
-      if (isTRUE(opts$post_hoc_ci)) {
-        p_cols <- c(p_cols, list(
-          jaspNg::jasp_col("ci_lo", sprintf("%d%% CI Lower", ph_pct), "number"),
-          jaspNg::jasp_col("ci_hi", sprintf("%d%% CI Upper", ph_pct), "number")
-        ))
-      }
-      p_cols <- c(p_cols, list(
-        jaspNg::jasp_col("se", "SE", "number"),
-        jaspNg::jasp_col("df", "df", "number"),
-        jaspNg::jasp_col("t_ratio", "t", "number")
-      ))
-      if (isTRUE(opts$post_hoc_correction_tukey))      p_cols <- c(p_cols, list(jaspNg::jasp_col("p_tukey", "p_tukey", "pvalue")))
-      if (isTRUE(opts$post_hoc_correction_scheffe))    p_cols <- c(p_cols, list(jaspNg::jasp_col("p_scheffe", "p_scheffe", "pvalue")))
-      if (isTRUE(opts$post_hoc_correction_bonferroni)) p_cols <- c(p_cols, list(jaspNg::jasp_col("p_bonf", "p_bonf", "pvalue")))
-      if (isTRUE(opts$post_hoc_correction_holm))       p_cols <- c(p_cols, list(jaspNg::jasp_col("p_holm", "p_holm", "pvalue")))
-      if (isTRUE(opts$post_hoc_correction_fdr))        p_cols <- c(p_cols, list(jaspNg::jasp_col("p_fdr", "p_fdr", "pvalue")))
-      pk <- vapply(p_cols, `[[`, character(1L), "key")
-      report$table(sprintf("posthoc/%s", paste(item$vars, collapse = "_")),
-                   sprintf("Post Hoc Comparisons - %s", t_lbl),
-                   columns = p_cols, rows = lapply(item$rows, function(r) r[pk]))
-    }
-
-    cpct <- as.integer(round(c_ci_lvl * 100))
-    for (item in em_res$contrasts) {
-      c_cols <- list(
-        jaspNg::jasp_col("comparison", "Comparison", "string"),
-        jaspNg::jasp_col("estimate", "Estimate", "number")
-      )
-      if (isTRUE(opts$contrast_ci)) {
-        ov_c <- sprintf("%d%% CI for Mean Difference", cpct)
-        c_cols <- c(c_cols, list(
-          jaspNg::jasp_col("ci_lo", "Lower", "number", overtitle = ov_c),
-          jaspNg::jasp_col("ci_hi", "Upper", "number", overtitle = ov_c)
-        ))
-      }
-      c_cols <- c(c_cols, list(
-        jaspNg::jasp_col("se", "SE", "number"),
-        jaspNg::jasp_col("df", "df", "number"),
+    if (isTRUE(opts$marginal_mean_compared_to_zero)) {
+      m_cols <- c(m_cols, list(
         jaspNg::jasp_col("t_ratio", "t", "number"),
+        jaspNg::jasp_col("df", "df", "number"),
         jaspNg::jasp_col("p", "p", "pvalue")
       ))
-      c_fns <- character(0)
-      if (isTRUE(opts$contrast_effect_size)) {
-        c_cols <- c(c_cols, list(jaspNg::jasp_col("cohen_d", "Cohen's d", "number")))
-        if (isTRUE(opts$contrast_ci)) {
-          ov_d <- sprintf("%d%% CI for Cohen's d", cpct)
-          c_cols <- c(c_cols, list(
-            jaspNg::jasp_col("cohen_d_lo", "Lower", "number", overtitle = ov_d),
-            jaspNg::jasp_col("cohen_d_hi", "Upper", "number", overtitle = ov_d)
-          ))
-        }
-        c_fns <- c(c_fns, "Cohen's d is based on contrast weights rescaled so that the absolute weights sum to 2; it is therefore not affected by the scale of the specified weights.")
-      }
-      ck <- vapply(c_cols, `[[`, character(1L), "key")
-      ct_title <- paste0(toupper(substr(item$contrast, 1L, 1L)), substring(item$contrast, 2L))
-      report$table(sprintf("contrasts/%s_%s", item$contrast, item$variable),
-                   sprintf("%s Contrast - %s", ct_title, safe_term_display(item$variable)),
-                   columns = c_cols, rows = lapply(item$rows, function(r) r[ck]),
-                   footnotes = .make_fn_a(c_fns))
     }
+    mk <- vapply(m_cols, `[[`, character(1L), "key")
+    report$table(sprintf("marginal_means/%s", paste(vars, collapse = "_")),
+                 sprintf("Marginal Means - %s", t_lbl),
+                 columns = m_cols, rows = lapply(rows, function(r) r[mk]))
+  }
+
+  # 6b. Post Hoc (loop outside per term; apply p-adj & CI outside)
+  ph_ci_lvl <- .norm_ci_a(opts$post_hoc_ci_level)
+  ph_pct <- as.integer(round(ph_ci_lvl * 100))
+  want_tukey   <- isTRUE(opts$post_hoc_correction_tukey)
+  want_scheffe <- isTRUE(opts$post_hoc_correction_scheffe)
+  want_bonf    <- isTRUE(opts$post_hoc_correction_bonferroni)
+  want_holm    <- isTRUE(opts$post_hoc_correction_holm)
+  want_fdr     <- isTRUE(opts$post_hoc_correction_fdr)
+  for (vars in ph_safe) {
+    ph_raw <- .rm_ph_step(afex_res = afex_res, vars = vars, pool_followup = pool_fu)
+    pw <- ph_raw$pw
+    clean_ab <- ph_raw$clean_ab
+    sm_base <- as.data.frame(summary(pw, adjust = "holm", infer = c(TRUE, TRUE), level = ph_ci_lvl))
+    p_holm    <- if (want_holm)    as.numeric(sm_base$p.value) else NULL
+    p_tukey   <- if (want_tukey)   as.numeric(as.data.frame(summary(pw, adjust = "tukey"))$p.value) else NULL
+    p_scheffe <- if (want_scheffe) as.numeric(as.data.frame(summary(pw, adjust = "scheffe"))$p.value) else NULL
+    p_bonf    <- if (want_bonf)    as.numeric(as.data.frame(summary(pw, adjust = "bonferroni"))$p.value) else NULL
+    p_fdr     <- if (want_fdr)     as.numeric(as.data.frame(summary(pw, adjust = "fdr"))$p.value) else NULL
+    rows <- lapply(seq_len(nrow(sm_base)), function(r) {
+      ro <- list(
+        contrast_a = clean_ab$a[r],
+        contrast_b = clean_ab$b[r],
+        estimate   = as.numeric(sm_base$estimate[r]),
+        ci_lo      = as.numeric(sm_base$lower.CL[r]),
+        ci_hi      = as.numeric(sm_base$upper.CL[r]),
+        se         = as.numeric(sm_base$SE[r]),
+        df         = as.numeric(sm_base$df[r]),
+        t_ratio    = as.numeric(sm_base$t.ratio[r])
+      )
+      if (!is.null(p_tukey))   ro$p_tukey   <- p_tukey[r]
+      if (!is.null(p_scheffe)) ro$p_scheffe <- p_scheffe[r]
+      if (!is.null(p_bonf))    ro$p_bonf    <- p_bonf[r]
+      if (!is.null(p_holm))    ro$p_holm    <- p_holm[r]
+      if (!is.null(p_fdr))     ro$p_fdr     <- p_fdr[r]
+      ro
+    })
+    t_lbl <- safe_term_display(paste(vars, collapse = ":"))
+    p_cols <- list(
+      jaspNg::jasp_col("contrast_a", "", "string"),
+      jaspNg::jasp_col("contrast_b", "", "string"),
+      jaspNg::jasp_col("estimate", "Mean Difference", "number")
+    )
+    if (isTRUE(opts$post_hoc_ci)) {
+      p_cols <- c(p_cols, list(
+        jaspNg::jasp_col("ci_lo", sprintf("%d%% CI Lower", ph_pct), "number"),
+        jaspNg::jasp_col("ci_hi", sprintf("%d%% CI Upper", ph_pct), "number")
+      ))
+    }
+    p_cols <- c(p_cols, list(
+      jaspNg::jasp_col("se", "SE", "number"),
+      jaspNg::jasp_col("df", "df", "number"),
+      jaspNg::jasp_col("t_ratio", "t", "number")
+    ))
+    if (want_tukey)   p_cols <- c(p_cols, list(jaspNg::jasp_col("p_tukey", "p_tukey", "pvalue")))
+    if (want_scheffe) p_cols <- c(p_cols, list(jaspNg::jasp_col("p_scheffe", "p_scheffe", "pvalue")))
+    if (want_bonf)    p_cols <- c(p_cols, list(jaspNg::jasp_col("p_bonf", "p_bonf", "pvalue")))
+    if (want_holm)    p_cols <- c(p_cols, list(jaspNg::jasp_col("p_holm", "p_holm", "pvalue")))
+    if (want_fdr)     p_cols <- c(p_cols, list(jaspNg::jasp_col("p_fdr", "p_fdr", "pvalue")))
+    pk <- vapply(p_cols, `[[`, character(1L), "key")
+    report$table(sprintf("posthoc/%s", paste(vars, collapse = "_")),
+                 sprintf("Post Hoc Comparisons - %s", t_lbl),
+                 columns = p_cols, rows = lapply(rows, function(r) r[pk]))
+  }
+
+  # 6c. Contrasts (loop outside per contrast spec; apply CI & effect size outside)
+  c_ci_lvl <- .norm_ci_a(opts$contrast_ci_level)
+  cpct <- as.integer(round(c_ci_lvl * 100))
+  for (cs in c_safe) {
+    v <- cs$variable
+    ct <- cs$contrast
+    if (!(v %in% names(long_df))) next
+    lvls <- levels(long_df[[v]])
+    c_raw <- .rm_contrast_step(afex_res = afex_res, lvls = lvls, v = v, ct = ct, pool_followup = pool_fu)
+    if (is.null(c_raw)) next
+    sm <- as.data.frame(summary(c_raw$ct_obj, infer = c(TRUE, TRUE), level = c_ci_lvl))
+    es_df <- if (isTRUE(opts$contrast_effect_size) && is.finite(c_raw$rm_sigma) && c_raw$rm_sigma > 0 && is.finite(c_raw$rm_edf)) {
+      tryCatch(
+        as.data.frame(suppressMessages(emmeans::eff_size(
+          c_raw$em, sigma = c_raw$rm_sigma, edf = c_raw$rm_edf,
+          method = .anova_normalize_contrast_coefs(c_raw$clist), level = c_ci_lvl
+        ))),
+        error = function(e) NULL
+      )
+    } else NULL
+    rows <- lapply(seq_len(nrow(sm)), function(r) {
+      list(
+        comparison = as.character(sm$contrast[r]),
+        estimate   = as.numeric(sm$estimate[r]),
+        se         = as.numeric(sm$SE[r]),
+        df         = as.numeric(sm$df[r]),
+        t_ratio    = as.numeric(sm$t.ratio[r]),
+        p          = as.numeric(sm$p.value[r]),
+        ci_lo      = as.numeric(sm$lower.CL[r]),
+        ci_hi      = as.numeric(sm$upper.CL[r]),
+        cohen_d    = if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$effect.size[r]) else NA_real_,
+        cohen_d_lo = if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$lower.CL[r]) else NA_real_,
+        cohen_d_hi = if (!is.null(es_df) && r <= nrow(es_df)) as.numeric(es_df$upper.CL[r]) else NA_real_
+      )
+    })
+    c_cols <- list(
+      jaspNg::jasp_col("comparison", "Comparison", "string"),
+      jaspNg::jasp_col("estimate", "Estimate", "number")
+    )
+    if (isTRUE(opts$contrast_ci)) {
+      ov_c <- sprintf("%d%% CI for Mean Difference", cpct)
+      c_cols <- c(c_cols, list(
+        jaspNg::jasp_col("ci_lo", "Lower", "number", overtitle = ov_c),
+        jaspNg::jasp_col("ci_hi", "Upper", "number", overtitle = ov_c)
+      ))
+    }
+    c_cols <- c(c_cols, list(
+      jaspNg::jasp_col("se", "SE", "number"),
+      jaspNg::jasp_col("df", "df", "number"),
+      jaspNg::jasp_col("t_ratio", "t", "number"),
+      jaspNg::jasp_col("p", "p", "pvalue")
+    ))
+    c_fns <- character(0)
+    if (isTRUE(opts$contrast_effect_size)) {
+      c_cols <- c(c_cols, list(jaspNg::jasp_col("cohen_d", "Cohen's d", "number")))
+      if (isTRUE(opts$contrast_ci)) {
+        ov_d <- sprintf("%d%% CI for Cohen's d", cpct)
+        c_cols <- c(c_cols, list(
+          jaspNg::jasp_col("cohen_d_lo", "Lower", "number", overtitle = ov_d),
+          jaspNg::jasp_col("cohen_d_hi", "Upper", "number", overtitle = ov_d)
+        ))
+      }
+      c_fns <- c(c_fns, "Cohen's d is based on contrast weights rescaled so that the absolute weights sum to 2; it is therefore not affected by the scale of the specified weights.")
+    }
+    ck <- vapply(c_cols, `[[`, character(1L), "key")
+    ct_title <- paste0(toupper(substr(ct, 1L, 1L)), substring(ct, 2L))
+    report$table(sprintf("contrasts/%s_%s", ct, v),
+                 sprintf("%s Contrast - %s", ct_title, safe_term_display(v)),
+                 columns = c_cols, rows = lapply(rows, function(r) r[ck]),
+                 footnotes = .make_fn_a(c_fns))
   }
 
   # 7. Friedman & Conover nonparametric tests
@@ -1104,7 +1147,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     rc_horiz = isTRUE(opts$rain_cloud_horizontal_display),
     rc_y_label = opts$rain_cloud_y_axis_label,
     qq_plot = isTRUE(opts$qq_plot),
-    resid_vec = core$resid_vec,
+    resid_vec = rm_tabs$resid_vec,
     qq_ci_lvl = if (isTRUE(opts$qq_plot_ci)) .norm_ci_a(opts$qq_plot_ci_level) else NULL
   )
 
