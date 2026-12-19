@@ -456,7 +456,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
       v <- cs$variable
       ct <- cs$contrast
       if (!(v %in% names(df))) next
-      lvls <- levels(as.factor(df[[v]]))
+      lvls <- jaspNg::jasp_factor_levels(df[[v]], observed_only = TRUE)
       cmat <- .anova_build_contrast_matrix(lvls, ct)
       if (is.null(cmat)) next
       em <- suppressMessages(emmeans::emmeans(fit, stats::as.formula(paste("~", .bt(v)))))
@@ -509,7 +509,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
       sm <- as.data.frame(summary(em, adjust = adj_method, infer = c(TRUE, TRUE), level = ci_level))
       # Ensure Classic ordering (first factor varies slowest)
       if (length(vars) > 1L) {
-        ord_cols <- lapply(vars, function(v) match(as.character(sm[[v]]), levels(as.factor(df[[v]]))))
+        ord_cols <- lapply(vars, function(v) match(as.character(sm[[v]]), jaspNg::jasp_factor_levels(df[[v]], observed_only = TRUE)))
         sm <- sm[do.call(order, ord_cols), , drop = FALSE]
       }
       rows <- vector("list", nrow(sm))
@@ -674,7 +674,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
   function(df, dep_col, term_comps, sum_of_squares, wls_col,
            full_ms, full_df, simple_factor, mod1, mod2) {
     mods <- c(mod1, if (nzchar(mod2)) mod2)
-    lvls_list <- lapply(mods, function(m) levels(as.factor(df[[m]])))
+    lvls_list <- lapply(mods, function(m) jaspNg::jasp_factor_levels(df[[m]], observed_only = TRUE))
     names(lvls_list) <- mods
     grid <- do.call(expand.grid, c(rev(lvls_list), list(stringsAsFactors = FALSE)))
     grid <- grid[, rev(seq_len(ncol(grid))), drop = FALSE]

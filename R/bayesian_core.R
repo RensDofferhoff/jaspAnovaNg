@@ -523,68 +523,22 @@
 
   max_d <- max(fx, na.rm = TRUE)
   if (!is.finite(max_d) || max_d <= 0) return(NULL)
-  y_bar <- max_d * 1.07
-  y_top <- max_d * 1.18
-  ci_pct <- as.integer(round(ci_level * 100))
 
-  ddf <- data.frame(x = xg, density = fx)
-  cri_df <- data.frame(
-    mean  = rsq_info$mean,
-    ci_lo = rsq_info$ci_lo,
-    ci_hi = rsq_info$ci_hi,
-    y     = y_bar
+  jaspGraphsNg::jg_marginal_posterior(
+    x               = xg,
+    density         = fx,
+    point_estimate  = as.numeric(rsq_info$mean),
+    point_label     = "Mean R\u00B2",
+    ci_lower        = as.numeric(rsq_info$ci_lo),
+    ci_upper        = as.numeric(rsq_info$ci_hi),
+    ci_level        = ci_level,
+    zero_line       = FALSE,
+    parameter_label = "R\u00B2",
+    y_label         = "Posterior Density",
+    x_domain        = NULL,
+    width           = as.integer(width),
+    height          = as.integer(height)
   )
-  x_sc <- jaspGraphsNg::vl_scale(domain = c(x_lo, x_hi), nice = FALSE)
-  y_sc <- jaspGraphsNg::vl_scale(domain = c(0.0, y_top), nice = FALSE)
-
-  area_layer <- jaspGraphsNg::vl_chart(ddf) |>
-    jaspGraphsNg::vl_mark_area(
-      fillOpacity = 0.22,
-      color = "#1f77b4",
-      line = list(color = "#1f77b4", strokeWidth = 2.0),
-      clip = TRUE
-    ) |>
-    jaspGraphsNg::vl_encode(
-      x = jaspGraphsNg::vl_q("x", title = "R\u00B2", scale = x_sc),
-      y = jaspGraphsNg::vl_q("density", title = "Density", scale = y_sc),
-      tooltip = list(
-        jaspGraphsNg::vl_tooltip("x:Q", format = ".3f", title = "R\u00B2"),
-        jaspGraphsNg::vl_tooltip("density:Q", format = ".3f", title = "Density")
-      )
-    )
-  cri_rule <- jaspGraphsNg::vl_chart(cri_df) |>
-    jaspGraphsNg::vl_mark_rule(color = "#0f172a", strokeWidth = 2.0, clip = TRUE) |>
-    jaspGraphsNg::vl_encode(
-      x  = jaspGraphsNg::vl_q("ci_lo", title = "R\u00B2", scale = x_sc),
-      x2 = jaspGraphsNg::vl_field("ci_hi"),
-      y  = jaspGraphsNg::vl_q("y", title = "Density", scale = y_sc)
-    )
-  cri_lo_tick <- jaspGraphsNg::vl_chart(cri_df) |>
-    jaspGraphsNg::vl_mark_tick(orient = "vertical", thickness = 2.0, size = 8, color = "#0f172a") |>
-    jaspGraphsNg::vl_encode(
-      x = jaspGraphsNg::vl_q("ci_lo", title = "R\u00B2", scale = x_sc),
-      y = jaspGraphsNg::vl_q("y", title = "Density", scale = y_sc)
-    )
-  cri_hi_tick <- jaspGraphsNg::vl_chart(cri_df) |>
-    jaspGraphsNg::vl_mark_tick(orient = "vertical", thickness = 2.0, size = 8, color = "#0f172a") |>
-    jaspGraphsNg::vl_encode(
-      x = jaspGraphsNg::vl_q("ci_hi", title = "R\u00B2", scale = x_sc),
-      y = jaspGraphsNg::vl_q("y", title = "Density", scale = y_sc)
-    )
-  mean_pt <- jaspGraphsNg::vl_chart(cri_df) |>
-    jaspGraphsNg::vl_mark_point(filled = TRUE, size = 70, color = "#0f172a") |>
-    jaspGraphsNg::vl_encode(
-      x = jaspGraphsNg::vl_q("mean", title = "R\u00B2", scale = x_sc),
-      y = jaspGraphsNg::vl_q("y", title = "Density", scale = y_sc),
-      tooltip = list(
-        jaspGraphsNg::vl_tooltip("mean:Q", format = ".3f", title = "Mean R\u00B2"),
-        jaspGraphsNg::vl_tooltip("ci_lo:Q", format = ".3f", title = sprintf("Lower %d%% CrI", ci_pct)),
-        jaspGraphsNg::vl_tooltip("ci_hi:Q", format = ".3f", title = sprintf("Upper %d%% CrI", ci_pct))
-      )
-    )
-
-  jaspGraphsNg::vl_layer(list(area_layer, cri_rule, cri_lo_tick, cri_hi_tick, mean_pt)) |>
-    jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
 }
 
 .banova_emit_posterior_plots <- function(report, items, group_mode = "grouped", ci_level = 0.95,
@@ -602,56 +556,26 @@
     gx_lo <- min(q_ext[1L], it$ci_lo) - pad
     gx_hi <- max(q_ext[2L], it$ci_hi) + pad
     dn <- suppressWarnings(stats::density(vals, weights = wts / sum(wts), from = gx_lo, to = gx_hi, n = 160L))
-    ddf <- data.frame(x = as.numeric(dn$x), density = pmax(as.numeric(dn$y), 0.0))
-    max_d <- max(ddf$density, na.rm = TRUE)
+    fx <- pmax(as.numeric(dn$y), 0.0)
+    max_d <- max(fx, na.rm = TRUE)
     if (!is.finite(max_d) || max_d <= 0) return(invisible(NULL))
-    y_bar <- max_d * 1.07
-    y_top <- max_d * 1.18
     x_lbl <- if (nzchar(it$level)) sprintf("%s (%s)", it$variable, it$level) else it$variable
-    x_sc <- jaspGraphsNg::vl_scale(domain = c(gx_lo, gx_hi), nice = FALSE)
-    y_sc <- jaspGraphsNg::vl_scale(domain = c(0.0, y_top), nice = FALSE)
-
-    layers <- list()
-    if (!identical(it$term_key, "mu") && gx_lo < 0 && gx_hi > 0) {
-      layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(data.frame(x = 0.0)) |>
-        jaspGraphsNg::vl_mark_rule(color = "#64748b", strokeDash = c(4, 3), strokeWidth = 1.0) |>
-        jaspGraphsNg::vl_encode(x = jaspGraphsNg::vl_q("x", title = x_lbl, scale = x_sc))
-    }
-    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(ddf) |>
-      jaspGraphsNg::vl_mark_area(
-        fillOpacity = 0.22, color = "#1f77b4",
-        line = list(color = "#1f77b4", strokeWidth = 2.0), clip = TRUE
-      ) |>
-      jaspGraphsNg::vl_encode(
-        x = jaspGraphsNg::vl_q("x", title = x_lbl, scale = x_sc),
-        y = jaspGraphsNg::vl_q("density", title = "Density", scale = y_sc),
-        tooltip = list(
-          jaspGraphsNg::vl_tooltip("x:Q", format = ".3f", title = x_lbl),
-          jaspGraphsNg::vl_tooltip("density:Q", format = ".3f", title = "Density")
-        )
-      )
-    cri_df <- data.frame(mean = it$mean, ci_lo = it$ci_lo, ci_hi = it$ci_hi, y = y_bar)
-    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(cri_df) |>
-      jaspGraphsNg::vl_mark_rule(color = "#0f172a", strokeWidth = 2.0, clip = TRUE) |>
-      jaspGraphsNg::vl_encode(
-        x = jaspGraphsNg::vl_q("ci_lo", title = x_lbl, scale = x_sc),
-        x2 = jaspGraphsNg::vl_field("ci_hi"),
-        y = jaspGraphsNg::vl_q("y", title = "Density", scale = y_sc)
-      )
-    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(cri_df) |>
-      jaspGraphsNg::vl_mark_point(filled = TRUE, size = 70, color = "#0f172a") |>
-      jaspGraphsNg::vl_encode(
-        x = jaspGraphsNg::vl_q("mean", title = x_lbl, scale = x_sc),
-        y = jaspGraphsNg::vl_q("y", title = "Density", scale = y_sc),
-        tooltip = list(
-          jaspGraphsNg::vl_tooltip("mean:Q", format = ".3f", title = "Mean"),
-          jaspGraphsNg::vl_tooltip("ci_lo:Q", format = ".3f", title = sprintf("Lower %d%% CrI", ci_pct)),
-          jaspGraphsNg::vl_tooltip("ci_hi:Q", format = ".3f", title = sprintf("Upper %d%% CrI", ci_pct))
-        )
-      )
-    spec <- jaspGraphsNg::vl_layer(layers) |>
-      jaspGraphsNg::vl_properties(width = 440L, height = 300L)
-    report$plot(plot_id, plot_title, spec, width = 460L, height = 320L)
+    spec <- jaspGraphsNg::jg_marginal_posterior(
+      x               = as.numeric(dn$x),
+      density         = fx,
+      point_estimate  = as.numeric(it$mean),
+      point_label     = "Mean",
+      ci_lower        = as.numeric(it$ci_lo),
+      ci_upper        = as.numeric(it$ci_hi),
+      ci_level        = ci_level,
+      zero_line       = !identical(it$term_key, "mu") && gx_lo < 0 && gx_hi > 0,
+      parameter_label = x_lbl,
+      y_label         = "Posterior Density",
+      x_domain        = NULL,
+      width           = 460L,
+      height          = 300L
+    )
+    report$plot(plot_id, plot_title, spec, width = 460L, height = 300L)
   }
 
   for (tk in term_keys) {
@@ -691,7 +615,6 @@
       lines_df <- do.call(rbind, line_chunks)
       n_lv <- length(grp_items)
       y_bars <- max_d * seq(1.06, 1.06 + 0.055 * (n_lv - 1L), length.out = n_lv)
-      y_top  <- max(y_bars) + max_d * 0.08
       cri_df <- data.frame(
         level = lvl_ord,
         mean  = vapply(grp_items, `[[`, numeric(1L), "mean"),
@@ -701,27 +624,27 @@
         stringsAsFactors = FALSE
       )
 
-      x_sc <- jaspGraphsNg::vl_scale(domain = c(lo_all, hi_all), nice = FALSE)
-      y_sc <- jaspGraphsNg::vl_scale(domain = c(0.0, y_top), nice = FALSE)
+      x_sc <- jaspGraphsNg::vl_scale(zero = FALSE)
+      y_sc <- jaspGraphsNg::vl_scale(zero = TRUE)
       col_enc <- jaspGraphsNg::vl_n("level", title = "Level", sort = lvl_ord,
                                     legend = jaspGraphsNg::vl_legend(title = "Level"))
 
       layers <- list()
       if (lo_all < 0 && hi_all > 0) {
         layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(data.frame(x = 0.0)) |>
-          jaspGraphsNg::vl_mark_rule(color = "#64748b", strokeDash = c(4, 3), strokeWidth = 1.0) |>
+          jaspGraphsNg::vl_mark_rule(strokeDash = c(5, 4), opacity = 0.65, strokeWidth = 1.2, clip = TRUE) |>
           jaspGraphsNg::vl_encode(x = jaspGraphsNg::vl_q("x", title = var_disp, scale = x_sc))
       }
       layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(lines_df) |>
         jaspGraphsNg::vl_mark_line(strokeWidth = 2.0, clip = TRUE) |>
         jaspGraphsNg::vl_encode(
           x = jaspGraphsNg::vl_q("x", title = var_disp, scale = x_sc),
-          y = jaspGraphsNg::vl_q("density", title = "Density", scale = y_sc),
+          y = jaspGraphsNg::vl_q("density", title = "Posterior Density", scale = y_sc),
           color = col_enc,
           tooltip = list(
             jaspGraphsNg::vl_tooltip("level:N", title = "Level"),
             jaspGraphsNg::vl_tooltip("x:Q", format = ".3f", title = var_disp),
-            jaspGraphsNg::vl_tooltip("density:Q", format = ".3f", title = "Density")
+            jaspGraphsNg::vl_tooltip("density:Q", format = ".4f", title = "Posterior Density")
           )
         )
       layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(cri_df) |>
@@ -729,14 +652,14 @@
         jaspGraphsNg::vl_encode(
           x = jaspGraphsNg::vl_q("ci_lo", title = var_disp, scale = x_sc),
           x2 = jaspGraphsNg::vl_field("ci_hi"),
-          y = jaspGraphsNg::vl_q("y", title = "Density", scale = y_sc),
+          y = jaspGraphsNg::vl_q("y", title = "Posterior Density", scale = y_sc),
           color = col_enc
         )
       layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(cri_df) |>
-        jaspGraphsNg::vl_mark_point(filled = TRUE, size = 55) |>
+        jaspGraphsNg::vl_mark_point(filled = TRUE, size = 60, clip = TRUE) |>
         jaspGraphsNg::vl_encode(
           x = jaspGraphsNg::vl_q("mean", title = var_disp, scale = x_sc),
-          y = jaspGraphsNg::vl_q("y", title = "Density", scale = y_sc),
+          y = jaspGraphsNg::vl_q("y", title = "Posterior Density", scale = y_sc),
           color = col_enc,
           tooltip = list(
             jaspGraphsNg::vl_tooltip("level:N", title = "Level"),
@@ -749,11 +672,11 @@
       spec <- jaspGraphsNg::vl_layer(layers) |>
         jaspGraphsNg::vl_resolve_scale(color = "shared") |>
         jaspGraphsNg::vl_resolve_legend(color = "shared") |>
-        jaspGraphsNg::vl_properties(width = 440L, height = 300L)
+        jaspGraphsNg::vl_properties(width = 460L, height = 300L)
       report$plot(
         paste0(id_prefix, "/", tk_slug),
         sprintf("%s \u2014 %s", title_prefix, var_disp),
-        spec, width = 540L, height = 320L
+        spec, width = 460L, height = 300L
       )
     } else {
       for (k in seq_along(grp_items)) {

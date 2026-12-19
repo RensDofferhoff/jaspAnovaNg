@@ -163,7 +163,7 @@
     )))
   }
   fnames <- names(fac_df)
-  lvls_list <- lapply(fnames, function(fn) levels(as.factor(fac_df[[fn]])))
+  lvls_list <- lapply(fnames, function(fn) jaspNg::jasp_factor_levels(fac_df[[fn]], observed_only = TRUE))
   names(lvls_list) <- fnames
   # Preserve Classic JASP ordering (first factor varies slowest)
   grid <- do.call(expand.grid, c(rev(lvls_list), list(stringsAsFactors = FALSE)))
@@ -269,7 +269,7 @@
   # Helper to slice data by an optional separate-plots factor
   make_slices <- function(sep_col, exclude_cols) {
     if (!is.null(sep_col) && nzchar(sep_col) && (sep_col %in% names(fac_df)) && !(sep_col %in% exclude_cols)) {
-      lvls <- levels(as.factor(fac_df[[sep_col]]))
+      lvls <- jaspNg::jasp_factor_levels(fac_df[[sep_col]], observed_only = TRUE)
       sep_lbl <- disp(sep_col)
       lapply(seq_along(lvls), function(i) {
         lv <- lvls[i]
@@ -308,75 +308,44 @@
         spec <- jaspGraphsNg::jg_descriptives_interval(
           groups = grps, estimates = est, ci_lower = lo, ci_upper = hi,
           group_label = disp(desc_x), value_label = y_label,
-          interval_label = if (isTRUE(desc_ci)) err_lbl else ""
+          interval_label = if (isTRUE(desc_ci)) err_lbl else "",
+          width = 440L, height = 300L
         )
         p_w <- 460L
       } else {
-        pdf <- data.frame(
-          x     = vapply(rows, function(r) as.character(r[[desc_x]]), character(1L)),
-          line  = vapply(rows, function(r) as.character(r[[desc_lines]]), character(1L)),
-          mean  = vapply(rows, `[[`, numeric(1L), "mean"),
-          lo    = vapply(rows, function(r) {
+        xs  <- vapply(rows, function(r) as.character(r[[desc_x]]), character(1L))
+        ser <- vapply(rows, function(r) as.character(r[[desc_lines]]), character(1L))
+        est <- vapply(rows, `[[`, numeric(1L), "mean")
+        lo  <- if (isTRUE(desc_ci)) {
+          vapply(rows, function(r) {
             v <- if (identical(desc_err_type, "se")) r$mean - r$se else r$ci_lo
             if (is.finite(v)) v else r$mean
-          }, numeric(1L)),
-          hi    = vapply(rows, function(r) {
+          }, numeric(1L))
+        } else NULL
+        hi  <- if (isTRUE(desc_ci)) {
+          vapply(rows, function(r) {
             v <- if (identical(desc_err_type, "se")) r$mean + r$se else r$ci_hi
             if (is.finite(v)) v else r$mean
-          }, numeric(1L)),
-          stringsAsFactors = FALSE
+          }, numeric(1L))
+        } else NULL
+        x_ord <- jaspNg::jasp_factor_levels(fac_df[[desc_x]], observed_only = TRUE)
+        l_ord <- jaspNg::jasp_factor_levels(fac_df[[desc_lines]], observed_only = TRUE)
+        spec <- jaspGraphsNg::jg_multi_series_interval(
+          x              = xs,
+          estimates      = est,
+          series         = ser,
+          ci_lower       = lo,
+          ci_upper       = hi,
+          x_order        = x_ord,
+          series_order   = l_ord,
+          x_label        = disp(desc_x),
+          value_label    = y_label,
+          series_label   = disp(desc_lines),
+          interval_label = if (isTRUE(desc_ci)) err_lbl else "",
+          connect        = TRUE,
+          width          = 460L,
+          height         = 300L
         )
-        x_ord <- levels(as.factor(fac_df[[desc_x]]))
-        l_ord <- levels(as.factor(fac_df[[desc_lines]]))
-        l_lbl <- disp(desc_lines)
-        x_lbl <- disp(desc_x)
-        y_title <- if (isTRUE(desc_ci)) sprintf("%s (%s)", y_label, err_lbl) else y_label
-        x_enc <- jaspGraphsNg::vl_n("x", title = x_lbl, sort = x_ord)
-        col_enc <- jaspGraphsNg::vl_n("line", title = l_lbl, sort = l_ord, legend = jaspGraphsNg::vl_legend(title = l_lbl))
-        y_scale <- jaspGraphsNg::vl_scale(zero = FALSE)
-
-        layers <- list()
-        if (isTRUE(desc_ci)) {
-          layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(pdf) |>
-            jaspGraphsNg::vl_mark_rule(strokeWidth = 1.5) |>
-            jaspGraphsNg::vl_encode(
-              x     = x_enc,
-              y     = jaspGraphsNg::vl_q("lo", title = y_title, scale = y_scale),
-              y2    = jaspGraphsNg::vl_field("hi"),
-              color = col_enc
-            )
-          layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(pdf) |>
-            jaspGraphsNg::vl_mark_tick(thickness = 1.5, size = 10, orient = "horizontal") |>
-            jaspGraphsNg::vl_encode(x = x_enc, y = jaspGraphsNg::vl_q("lo", title = y_title, scale = y_scale), color = col_enc)
-          layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(pdf) |>
-            jaspGraphsNg::vl_mark_tick(thickness = 1.5, size = 10, orient = "horizontal") |>
-            jaspGraphsNg::vl_encode(x = x_enc, y = jaspGraphsNg::vl_q("hi", title = y_title, scale = y_scale), color = col_enc)
-        }
-        layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(pdf) |>
-          jaspGraphsNg::vl_mark_line(strokeWidth = 2.0) |>
-          jaspGraphsNg::vl_encode(
-            x     = x_enc,
-            y     = jaspGraphsNg::vl_q("mean", title = y_title, scale = y_scale),
-            color = col_enc
-          )
-        layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(pdf) |>
-          jaspGraphsNg::vl_mark_point(filled = TRUE, size = 70) |>
-          jaspGraphsNg::vl_encode(
-            x     = x_enc,
-            y     = jaspGraphsNg::vl_q("mean", title = y_title, scale = y_scale),
-            color = col_enc,
-            tooltip = list(
-              jaspGraphsNg::vl_tooltip("x:N", title = x_lbl),
-              jaspGraphsNg::vl_tooltip("line:N", title = l_lbl),
-              jaspGraphsNg::vl_tooltip("mean:Q", format = ".3f", title = "Mean"),
-              jaspGraphsNg::vl_tooltip("lo:Q", format = ".3f", title = paste(err_lbl, "Lower")),
-              jaspGraphsNg::vl_tooltip("hi:Q", format = ".3f", title = paste(err_lbl, "Upper"))
-            )
-          )
-        spec <- jaspGraphsNg::vl_layer(layers) |>
-          jaspGraphsNg::vl_resolve_scale(color = "shared") |>
-          jaspGraphsNg::vl_resolve_legend(color = "shared") |>
-          jaspGraphsNg::vl_properties(width = 440L, height = 300L)
         p_w <- 540L
       }
       report$plot(
@@ -412,7 +381,8 @@
         groups = grps, estimates = est, ci_lower = lo, ci_upper = hi,
         group_label = disp(bar_x), value_label = y_label,
         interval_label = bar_int_lbl,
-        fix_zero = isTRUE(bar_zero)
+        fix_zero = isTRUE(bar_zero),
+        width = 440L, height = 300L
       )
       report$plot(
         paste0("plots/bar", sl$suffix),
@@ -462,16 +432,17 @@
 
 #' Bayesian Q-Q plot with posterior predictive residual credible interval bars + `jasp_select`.
 .anova_qq_cri_plot <- function(residuals, lower = NULL, upper = NULL, row_ids = NULL,
-                               y_label = "Standardized Residuals", ci_level = 0.95,
-                               width = 440L, height = 320L) {
+                               y_label = "Standardized Residuals", standardize = TRUE,
+                               ci_level = 0.95, width = 440L, height = 320L) {
   if (is.null(lower) || is.null(upper) || length(lower) != length(residuals) || length(upper) != length(residuals)) {
     return(jaspGraphsNg::jg_qq_plot(
-      residuals  = as.numeric(residuals),
-      row_ids    = if (!is.null(row_ids) && length(row_ids) == length(residuals)) as.integer(row_ids) else NULL,
-      y_label    = y_label,
-      selectable = !is.null(row_ids) && length(row_ids) == length(residuals),
-      width      = as.integer(width),
-      height     = as.integer(height)
+      residuals   = as.numeric(residuals),
+      row_ids     = if (!is.null(row_ids) && length(row_ids) == length(residuals)) as.integer(row_ids) else NULL,
+      y_label     = y_label,
+      standardize = isTRUE(standardize),
+      selectable  = !is.null(row_ids) && length(row_ids) == length(residuals),
+      width       = as.integer(width),
+      height      = as.integer(height)
     ))
   }
   vals <- as.numeric(residuals)
@@ -484,11 +455,22 @@
   n <- length(vals)
   if (n < 2L) {
     return(jaspGraphsNg::jg_qq_plot(
-      residuals = as.numeric(residuals),
-      row_ids   = if (has_rids) as.integer(row_ids) else NULL,
-      y_label   = y_label, selectable = has_rids,
-      width     = as.integer(width), height = as.integer(height)
+      residuals   = as.numeric(residuals),
+      row_ids     = if (has_rids) as.integer(row_ids) else NULL,
+      y_label     = y_label,
+      standardize = isTRUE(standardize),
+      selectable  = has_rids,
+      width       = as.integer(width), height = as.integer(height)
     ))
+  }
+  if (isTRUE(standardize)) {
+    r_mu <- mean(vals)
+    r_sd <- stats::sd(vals)
+    if (is.finite(r_sd) && r_sd > 0) {
+      vals <- (vals - r_mu) / r_sd
+      lo_a <- (lo_a - r_mu) / r_sd
+      hi_a <- (hi_a - r_mu) / r_sd
+    }
   }
   ord <- order(vals)
   vals_s <- vals[ord]; lo_s <- lo_a[ord]; hi_s <- hi_a[ord]; rids_s <- rids[ord]
