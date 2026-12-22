@@ -1,19 +1,9 @@
 # Shared Bayesian ANOVA / RM-ANOVA / ANCOVA engine (`jaspAnovaNg`).
 # Uses `BayesFactor::lmBF` with per-model CAS caching and exact Classic JASP parity.
 
-.banova_log1mexp <- function(x) {
-  a0 <- -0.69314718055994528623
-  ifelse(x < a0, log1p(-exp(x)), log(-expm1(x)))
-}
-
 .banova_recode_bf <- function(log_bf10, bf_type) {
-  if (identical(bf_type, "BF01")) {
-    exp(-log_bf10)
-  } else if (identical(bf_type, "LogBF10")) {
-    log_bf10
-  } else {
-    exp(log_bf10)
-  }
+  if (length(log_bf10) == 0L) return(numeric(0))
+  jaspBayesNg::jb_recode_bf(NA_real_, bf_type, log_bf10 = log_bf10)
 }
 
 .banova_compute_interactions_matrix <- function(effects) {
@@ -45,24 +35,16 @@
   n_tot <- max(k)
   if (n_tot == 0L) return(rep(1 / n_mod, n_mod))
 
-  if (mp %in% c("betaBinomial", "Wilson", "Castillo")) {
-    alpha <- if (identical(mp, "betaBinomial")) as.numeric(opts$beta_binomial_parameter_a) else 1.0
-    beta  <- if (identical(mp, "betaBinomial")) {
-      as.numeric(opts$beta_binomial_parameter_b)
-    } else if (identical(mp, "Wilson")) {
-      n_tot * as.numeric(opts$wilson_parameter_lambda)
-    } else {
-      n_tot ^ as.numeric(opts$castillo_parameter_u)
-    }
-    lp <- lbeta(k + alpha, n_tot - k + beta) - lbeta(alpha, beta)
-    probs <- exp(lp)
-  } else if (identical(mp, "Bernoulli")) {
-    p <- as.numeric(opts$bernoulli_parameter)
-    probs <- exp(k * log(p) + (n_tot - k) * log(1 - p))
-  } else {
-    probs <- rep(1 / n_mod, n_mod)
-  }
-  probs / sum(probs)
+  jaspBayesNg::jb_compute_model_prior_weights(
+    n_terms_per_model = k,
+    p_tested          = n_tot,
+    model_prior       = mp,
+    alpha             = as.numeric(opts$beta_binomial_parameter_a),
+    beta              = as.numeric(opts$beta_binomial_parameter_b),
+    lambda            = as.numeric(opts$wilson_parameter_lambda),
+    u                 = as.numeric(opts$castillo_parameter_u),
+    p_bernoulli       = as.numeric(opts$bernoulli_parameter)
+  )
 }
 
 .banova_enumerate_models <- function(dep_safe, effect_terms, nuisance_terms,
@@ -247,18 +229,7 @@
 }
 
 .banova_weighted_quantiles <- function(values, weights, probs) {
-  ok <- is.finite(values) & is.finite(weights) & (weights > 0)
-  v <- values[ok]
-  w <- weights[ok]
-  if (length(v) == 0L) return(rep(NA_real_, length(probs)))
-  if (length(v) == 1L) return(rep(v[1L], length(probs)))
-  w <- w / sum(w)
-  o <- order(v)
-  vs <- v[o]
-  ws <- w[o]
-  cw <- cumsum(ws)
-  mids <- cw - 0.5 * ws
-  as.numeric(stats::approx(x = mids, y = vs, xout = probs, rule = 2, ties = "ordered")$y)
+  jaspBayesNg::jb_weighted_quantiles(values, weights, probs)
 }
 
 #' Posterior sampling helper for a single model (`_impl` bypasses CAS when unseeded).
@@ -933,14 +904,13 @@
     err_vs_null[1L] <- 0.0
   }
 
-  # Posterior model probabilities & BFM (exact Classic `.BANOVAfinalizeInternalTable`)
-  log_prior <- log(prior_probs)
-  log_sum   <- matrixStats::logSumExp(log_bf_vs_null + log_prior)
-  log_post  <- log_bf_vs_null + log_prior - log_sum
-  post_probs <- exp(log_post)
-
-  log_bfm <- log_post - .banova_log1mexp(log_post) + .banova_log1mexp(log_prior) - log_prior
-  bfm_out <- if (identical(opts$bayes_factor_type, "LogBF10")) log_bfm else exp(log_bfm)
+  # Posterior model probabilities & cancellation-free O(n) leave-one-out BFM
+  mp_res      <- jaspBayesNg::jb_compute_model_posteriors(log_bf_vs_null, prior_probs)
+  prior_probs <- mp_res$prior_probs
+  log_prior   <- mp_res$log_prior_probs
+  log_post    <- mp_res$log_post_probs
+  post_probs  <- mp_res$post_probs
+  bfm_out     <- if (identical(opts$bayes_factor_type, "LogBF10")) mp_res$log_bf_m else mp_res$bf_m
 
   # Ordering & reference row (bestModelTop vs nullModelTop)
   ord <- order(log_bf_vs_null, decreasing = TRUE)
@@ -1015,45 +985,35 @@
     footnotes = .make_fn_a(mc_fn)
   )
 
-  # 2. Analysis of Effects (`allModels` vs `matchedModels`)
+  # 2. Analysis of Effects (`allModels` vs `matchedModels`, strictly in log-space)
   if (isTRUE(opts$effects)) {
-    inter_mat <- .banova_compute_interactions_matrix(effect_terms)
-    eff_rows <- vector("list", n_effects)
-    for (i in seq_len(n_effects)) {
-      eff <- effect_terms[i]
-      if (identical(opts$effects_type, "matchedModels")) {
-        idx1 <- inter_mat[eff, ]
-        idx2 <- inter_mat[, eff]
-        idx3 <- !matrixStats::rowAnys(effects_mat[, idx1, drop = FALSE])
-        idx4 <- idx3 & effects_mat[, i]
-        idx5 <- matrixStats::rowAlls(effects_mat[, idx2, drop = FALSE]) & idx3 & !effects_mat[, i]
-        p_incl      <- sum(idx4 * prior_probs)
-        p_incl_data <- sum(idx4 * post_probs)
-        p_excl      <- sum(idx5 * prior_probs)
-        p_excl_data <- sum(idx5 * post_probs)
-      } else {
-        incl <- effects_mat[, i]
-        p_incl      <- sum(prior_probs[incl])
-        p_incl_data <- sum(post_probs[incl])
-        p_excl      <- sum(prior_probs[!incl])
-        p_excl_data <- sum(post_probs[!incl])
-      }
-      bf_incl_raw <- if (p_incl > 0 && p_excl > 0 && p_excl_data > 0) {
-        (p_incl_data / p_excl_data) / (p_incl / p_excl)
-      } else NA_real_
-      bf_incl_disp <- if (is.finite(bf_incl_raw) && bf_incl_raw > 0) {
-        .banova_recode_bf(log(bf_incl_raw), opts$bayes_factor_type)
-      } else bf_incl_raw
-
-      eff_rows[[i]] <- list(
-        effect      = safe_display_fn(eff),
-        p_incl      = p_incl,
-        p_excl      = p_excl,
-        p_incl_data = p_incl_data,
-        p_excl_data = p_excl_data,
-        bf_incl     = bf_incl_disp
+    incl_res <- if (identical(opts$effects_type, "matchedModels")) {
+      inter_mat <- .banova_compute_interactions_matrix(effect_terms)
+      jaspBayesNg::jb_matched_inclusion_bfs(
+        effects_mat,
+        log_post,
+        log_prior,
+        interactions_mat  = inter_mat,
+        normalize_matched = FALSE
       )
+    } else {
+      jaspBayesNg::jb_inclusion_bfs(effects_mat, log_post, log_prior)
     }
+    bf_incl_disp <- jaspBayesNg::jb_recode_bf(
+      NA_real_,
+      opts$bayes_factor_type,
+      log_bf10 = incl_res$log_bf_incl
+    )
+    eff_rows <- lapply(seq_len(n_effects), function(i) {
+      list(
+        effect      = safe_display_fn(effect_terms[i]),
+        p_incl      = incl_res$p_incl_prior[i],
+        p_excl      = incl_res$p_excl_prior[i],
+        p_incl_data = incl_res$p_incl[i],
+        p_excl_data = incl_res$p_excl[i],
+        bf_incl     = bf_incl_disp[i]
+      )
+    })
     bf_incl_lbl <- switch(opts$bayes_factor_type, BF01 = "BFexcl", LogBF10 = "Log(BFincl)", "BFincl")
     eff_title <- if (identical(analysis_type, "RM-ANOVA")) "Analysis of Effects" else sprintf("Analysis of Effects - %s", dep_disp)
     eff_fn <- if (identical(opts$effects_type, "matchedModels")) {
@@ -1105,19 +1065,15 @@
   need_post <- isTRUE(opts$posterior_estimates) || isTRUE(opts$cri_table) ||
     isTRUE(opts$model_averaged_posterior_plot) || isTRUE(opts$qq_plot) || isTRUE(opts$rsq_plot)
   if (need_post) {
-    # Select models carrying posterior mass (>= 1e-4) PLUS best model per fixed effect for conditional BMA
-    sample_idx <- which(post_probs >= 1e-4)
+    # Cumulative-mass BMA model selection + omitted-mass disclosure footnote
+    bma_sel <- jaspBayesNg::jb_select_bma_models(post_probs, effects_mat = effects_mat)
+    sample_idx <- bma_sel$indices
     if (length(sample_idx) == 0L) sample_idx <- ord[1L]
-    for (ei in seq_len(n_effects)) {
-      if (!any(effects_mat[sample_idx, ei])) {
-        cand <- which(effects_mat[, ei])
-        if (length(cand) > 0L) {
-          best_e <- cand[which.max(log_post[cand])]
-          sample_idx <- c(sample_idx, best_e)
-        }
-      }
-    }
-    sample_idx <- sort(unique(sample_idx))
+    bma_omitted_fn <- jaspBayesNg::jb_omitted_mass_footnote(
+      length(sample_idx),
+      n_models,
+      bma_sel$omitted_mass
+    )
 
     sample_list <- vector("list", length(sample_idx))
     for (k in seq_along(sample_idx)) {
@@ -1192,7 +1148,8 @@
             jaspNg::jasp_col("ci_lo", sprintf("%d%% CI Lower", ci_pct), "number"),
             jaspNg::jasp_col("ci_hi", sprintf("%d%% CI Upper", ci_pct), "number")
           ),
-          rows = pe_rows
+          rows = pe_rows,
+          footnotes = .make_fn_a(bma_omitted_fn)
         )
       }
 
@@ -1210,7 +1167,8 @@
             sd    = as.numeric(bma_res$rsq$sd),
             ci_lo = as.numeric(bma_res$rsq$ci_lo),
             ci_hi = as.numeric(bma_res$rsq$ci_hi)
-          ))
+          )),
+          footnotes = .make_fn_a(bma_omitted_fn)
         )
       }
 
@@ -1426,15 +1384,14 @@
         k_ph <- ph_raw$k
         # Westfall (1997) prior odds adjustment: P(all equal) = 0.5 => P(pair equal) = 0.5^(2/k)
         prior_odds_10 <- if (isTRUE(opts$post_hoc_null_control)) {
-          p_h0_pair <- 0.5^(2 / k_ph)
-          (1 - p_h0_pair) / p_h0_pair
+          jaspBayesNg::jb_westfall_prior_odds(k_ph)
         } else {
           1.0
         }
         is_bf01 <- identical(opts$bayes_factor_type, "BF01")
         prior_odds <- if (is_bf01) 1.0 / prior_odds_10 else prior_odds_10
         ph_rows <- lapply(ph_raw$pairs, function(pr) {
-          post_odds <- if (is_bf01) prior_odds * exp(-pr$log_bf) else prior_odds * exp(pr$log_bf)
+          post_odds <- jaspBayesNg::jb_safe_exp(log(prior_odds) + (if (is_bf01) -pr$log_bf else pr$log_bf))
           list(
             group_a    = pr$group_a,
             group_b    = pr$group_b,
