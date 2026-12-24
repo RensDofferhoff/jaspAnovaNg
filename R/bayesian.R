@@ -8,17 +8,17 @@
 
   if (kind %in% c("anova", "ancova")) {
     defs$dependent      <- jaspNg::opt_var(default = "")
-    defs$fixed_factors  <- jaspNg::opt_vars(default = character(0))
-    defs$random_factors <- jaspNg::opt_vars(default = character(0))
+    defs$fixed_factors  <- jaspNg::opt_vars(default = character(0), min_levels = 2L)
+    defs$random_factors <- jaspNg::opt_vars(default = character(0), min_levels = 2L)
   }
   if (kind == "ancova") {
-    defs$covariates <- jaspNg::opt_vars(default = character(0))
+    defs$covariates <- jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L)
   }
   if (kind == "rm") {
     defs$repeated_measures_factors <- jaspNg::opt_list(default = list())
     defs$repeated_measures_cells   <- jaspNg::opt_list(default = list())
-    defs$between_subject_factors   <- jaspNg::opt_vars(default = character(0))
-    defs$covariates                <- jaspNg::opt_vars(default = character(0))
+    defs$between_subject_factors   <- jaspNg::opt_vars(default = character(0), min_levels = 2L)
+    defs$covariates                <- jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L)
     defs$descriptive_plot_y_axis_label <- jaspNg::opt_string(default = "")
     defs$label_y_axis_two              <- jaspNg::opt_string(default = "")
   }

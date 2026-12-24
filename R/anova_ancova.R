@@ -4,9 +4,12 @@
 .anova_shared_option_defs <- function(include_covariates = FALSE) {
   defs <- list(
     dependent = jaspNg::opt_var(default = ""),
-    fixed_factors = jaspNg::opt_vars(default = character(0)),
-    random_factors = jaspNg::opt_vars(default = character(0)),
-    wls_weights = jaspNg::opt_var(default = ""),
+    fixed_factors = jaspNg::opt_vars(default = character(0), min_levels = 2L),
+    random_factors = jaspNg::opt_vars(default = character(0), min_levels = 2L),
+    wls_weights = jaspNg::opt_var(
+      default = "",
+      min_numeric_levels = if (isTRUE(include_covariates)) 2L else NULL
+    ),
     model_terms = jaspNg::opt_list(default = list()),
     components = jaspNg::opt_list(default = list()),
     sum_of_squares = jaspNg::opt_enum(
@@ -163,7 +166,7 @@
     plot_height_qq_plot = jaspNg::opt_int(default = 300L, min = 50L, max = 4000L, alias = "plotHeightQQPlot")
   )
   if (isTRUE(include_covariates)) {
-    defs$covariates <- jaspNg::opt_vars(default = character(0))
+    defs$covariates <- jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L)
     defs$factor_covariate_independence_check <- jaspNg::opt_bool(default = FALSE)
   }
   do.call(jaspNg::jasp_options, defs)

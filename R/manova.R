@@ -3,8 +3,8 @@
 
 ManovaOptions <- jaspNg::jasp_options(
   dependent              = jaspNg::opt_vars(default = character(0)),
-  fixed_factors          = jaspNg::opt_vars(default = character(0)),
-  random_factors         = jaspNg::opt_vars(default = character(0)),
+  fixed_factors          = jaspNg::opt_vars(default = character(0), min_levels = 2L),
+  random_factors         = jaspNg::opt_vars(default = character(0), min_levels = 2L),
   model_terms            = jaspNg::opt_list(default = list()),
   include_intercept      = jaspNg::opt_bool(default = FALSE),
   test_pillai            = jaspNg::opt_bool(default = TRUE),

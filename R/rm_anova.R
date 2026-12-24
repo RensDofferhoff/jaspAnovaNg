@@ -4,8 +4,8 @@
 AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   repeated_measures_factors = jaspNg::opt_list(default = list()),
   repeated_measures_cells = jaspNg::opt_list(default = list()),
-  between_subject_factors = jaspNg::opt_vars(default = character(0)),
-  covariates = jaspNg::opt_vars(default = character(0)),
+  between_subject_factors = jaspNg::opt_vars(default = character(0), min_levels = 2L),
+  covariates = jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L),
   within_model_terms = jaspNg::opt_list(default = list()),
   between_model_terms = jaspNg::opt_list(default = list()),
   within_components = jaspNg::opt_list(default = list()),
