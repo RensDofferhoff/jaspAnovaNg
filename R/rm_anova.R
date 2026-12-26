@@ -244,15 +244,34 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   }
 
 .rm_anova_tables_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(afex_res, long_df, rm_safe, within_safe_terms, sum_of_squares) {
-    fit <- afex_res$fit
+  function(afex_res, long_df, rm_safe, within_safe_terms, sum_of_squares,
+           between_safe_terms = list(), ss_type = 3L) {
+    y_vec <- as.numeric(long_df$dependent)
+    y_spread <- max(abs(y_vec - mean(y_vec)))
+    if (!is.finite(y_spread) || y_spread == 0) {
+      jaspNg::jasp_validation_error("The repeated measures dependent values have zero variance.")
+    }
+    scale_y <- if (y_spread < 1e-3 || y_spread > 1e3) y_spread else 1.0
+    if (scale_y != 1.0) {
+      long_df_use <- long_df
+      long_df_use$dependent <- y_vec / scale_y
+      afex_use <- .rm_fit_afex(long_df_use, within_safe_terms, between_safe_terms, ss_type, pool_followup = FALSE)
+      fit <- afex_use$fit
+      form_use <- afex_use$form
+    } else {
+      long_df_use <- long_df
+      fit <- afex_res$fit
+      form_use <- afex_res$form
+    }
+    ss_mult <- scale_y * scale_y
+
     sm <- suppressWarnings(summary(fit))
     uni <- as.data.frame(unclass(sm$univariate.tests))
     rownames(uni) <- trimws(rownames(uni))
 
     # Type I override (matches Classic anovarepeatedmeasures.R L296-316)
     if (identical(sum_of_squares, "type1")) {
-      aov1 <- summary(stats::aov(afex_res$form, data = long_df), expand.split = FALSE)
+      aov1 <- summary(stats::aov(form_use, data = long_df_use), expand.split = FALSE)
       for (sub in unlist(aov1, recursive = FALSE)) {
         rownames(sub) <- trimws(rownames(sub))
         for (term in rownames(sub)[-nrow(sub)]) {
@@ -311,7 +330,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
         eps_v <- lookup_adj(tr)
         list(
           term_safe = tr,
-          sum_sq    = as.numeric(row_u[["Sum Sq"]]),
+          sum_sq    = as.numeric(row_u[["Sum Sq"]]) * ss_mult,
           num_df    = as.numeric(row_u[["num Df"]]),
           den_df    = as.numeric(row_u[["den Df"]]),
           f_val     = as.numeric(row_u[["F value"]]),
@@ -325,7 +344,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
       eps_r <- lookup_adj(st_terms[1L])
       list(
         terms  = term_items,
-        err_ss = as.numeric(first_u[["Error SS"]]),
+        err_ss = as.numeric(first_u[["Error SS"]]) * ss_mult,
         err_df = as.numeric(first_u[["den Df"]]),
         eps_gg = as.numeric(eps_r["gg"]),
         eps_hf = as.numeric(eps_r["hf"])
@@ -339,14 +358,14 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
       gk <- match(.term_key_canon(tr), ges_rn_canon)
       list(
         term_safe = tr,
-        sum_sq    = as.numeric(row_u[["Sum Sq"]]),
+        sum_sq    = as.numeric(row_u[["Sum Sq"]]) * ss_mult,
         num_df    = as.numeric(row_u[["num Df"]]),
         f_val     = as.numeric(row_u[["F value"]]),
         p         = as.numeric(row_u[["Pr(>F)"]]),
         gen_eta   = if (!is.na(gk)) as.numeric(ges_tab[gk, "ges"]) else NA_real_
       )
     })
-    b_err_ss <- as.numeric(intercept_row[["Error SS"]])
+    b_err_ss <- as.numeric(intercept_row[["Error SS"]]) * ss_mult
     b_err_df <- as.numeric(intercept_row[["den Df"]])
 
     # Sphericity table (pure within terms that have > 2 levels)
@@ -626,11 +645,13 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
   )
 
   rm_tabs <- .rm_anova_tables_step(
-    afex_res          = afex_res,
-    long_df           = long_df,
-    rm_safe           = rm_info$rm_safe,
-    within_safe_terms = w_safe,
-    sum_of_squares    = opts$sum_of_squares
+    afex_res           = afex_res,
+    long_df            = long_df,
+    rm_safe            = rm_info$rm_safe,
+    within_safe_terms  = w_safe,
+    sum_of_squares     = opts$sum_of_squares,
+    between_safe_terms = b_safe,
+    ss_type            = ss_type
   )
 
   es_res <- if (isTRUE(opts$effect_size_estimates)) {

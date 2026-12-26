@@ -28,17 +28,48 @@ ManovaOptions <- jaspNg::jasp_options(
 
 .manova_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(dep_mat, fac_df, term_list, tests, include_intercept, want_anova) {
+    # Rescale each DV column by its spread so MANOVA eigen/SVD computations never
+    # overflow (~1e99) or underflow (~1e-100); restore SS/MS for univariate ANOVA tables.
+    p_dim <- ncol(dep_mat)
+    col_scales <- rep(1.0, p_dim)
+    dep_scaled <- dep_mat
+    for (j in seq_len(p_dim)) {
+      v <- dep_mat[, j]
+      sp <- max(abs(v - mean(v)))
+      if (!is.finite(sp) || sp == 0) {
+        jaspNg::jasp_validation_error("One or more dependent variables have zero variance (constant values).")
+      }
+      if (sp < 1e-3 || sp > 1e3) {
+        col_scales[j] <- sp
+        dep_scaled[, j] <- v / sp
+      }
+    }
+
     rhs <- paste(vapply(term_list, .term_formula_str, character(1L)), collapse = " + ")
     form <- stats::terms(stats::as.formula(paste("dep_mat ~", rhs)), keep.order = TRUE)
     env <- list2env(as.list(fac_df), parent = baseenv())
-    env$dep_mat <- dep_mat
+    env$dep_mat <- dep_scaled
     environment(form) <- env
     fit <- stats::aov(form, data = fac_df)
+
+    if (is.null(fit$df.residual) || fit$df.residual < p_dim) {
+      jaspNg::jasp_validation_error(
+        "Not enough residual degrees of freedom for MANOVA (residual df must be at least the number of dependent variables)."
+      )
+    }
 
     # Multivariate tests
     mv_out <- list()
     for (tt in tests) {
-      sm <- stats::summary.manova(fit, test = tt, intercept = isTRUE(include_intercept))
+      sm <- tryCatch(
+        stats::summary.manova(fit, test = tt, intercept = isTRUE(include_intercept)),
+        error = function(e) {
+          jaspNg::jasp_validation_error(sprintf(
+            "MANOVA failed (%s). Dependent variables may be collinear or rank-deficient.",
+            conditionMessage(e)
+          ))
+        }
+      )
       st <- sm$stats
       rn <- trimws(rownames(st))
       rows <- vector("list", length(rn))
@@ -63,7 +94,9 @@ ManovaOptions <- jaspNg::jasp_options(
     uni_out <- list()
     if (isTRUE(want_anova)) {
       sa <- summary(fit, intercept = isTRUE(include_intercept))
-      for (nm in names(sa)) {
+      for (k in seq_along(sa)) {
+        nm <- names(sa)[k]
+        ss_mult <- if (k <= length(col_scales)) col_scales[k] * col_scales[k] else 1.0
         df_a <- as.data.frame(sa[[nm]])
         rn <- trimws(rownames(df_a))
         rows <- vector("list", length(rn))
@@ -72,9 +105,9 @@ ManovaOptions <- jaspNg::jasp_options(
           p_val <- if (is_res) NA_real_ else as.numeric(df_a[i, "Pr(>F)"])
           rows[[i]] <- list(
             cases   = rn[i],
-            sum_sq  = as.numeric(df_a[i, "Sum Sq"]),
+            sum_sq  = as.numeric(df_a[i, "Sum Sq"]) * ss_mult,
             df      = as.integer(df_a[i, "Df"]),
-            mean_sq = as.numeric(df_a[i, "Mean Sq"]),
+            mean_sq = as.numeric(df_a[i, "Mean Sq"]) * ss_mult,
             f_val   = if (is_res) NA_real_ else as.numeric(df_a[i, "F value"]),
             p       = p_val,
             mpr     = if (is_res) NA_real_ else .vovk_sellke_mpr_a(p_val)
@@ -89,18 +122,38 @@ ManovaOptions <- jaspNg::jasp_options(
 
 .manova_boxm_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(dep_mat, fac_df) {
-    # Box's M test (exact biotools / Classic manova.R formula)
+    # Box's M test (exact biotools / Classic manova.R formula), scale-invariant via
+    # column standardization + log-determinant (`determinant(..., logarithm = TRUE)`).
     grp <- factor(apply(as.matrix(fac_df), 1L, function(r) paste0(r, collapse = "")))
     p_dim <- ncol(dep_mat)
     nlev <- nlevels(grp)
     lev <- levels(grp)
     dfs <- as.numeric(tapply(grp, grp, length)) - 1
     if (nlev >= 2L && all(dfs >= p_dim)) {
-      mats <- lapply(lev, function(lv) stats::cov(dep_mat[grp == lv, , drop = FALSE]))
+      # Standardize each column so covariances are O(1) (Box's M is invariant to column scaling)
+      dep_s <- dep_mat
+      for (j in seq_len(p_dim)) {
+        v <- dep_mat[, j]
+        sp <- max(abs(v - mean(v)))
+        if (!is.finite(sp) || sp == 0) {
+          return(list(chi_sq = NA_real_, df = NA_integer_, p = NA_real_))
+        }
+        dep_s[, j] <- (v - mean(v)) / sp
+      }
+      safe_logdet <- function(m) {
+        d <- determinant(m, logarithm = TRUE)
+        if (!is.finite(d$modulus) || d$sign <= 0) return(NA_real_)
+        as.numeric(d$modulus)
+      }
+      mats <- lapply(lev, function(lv) stats::cov(dep_s[grp == lv, , drop = FALSE]))
       aux <- Map(`*`, mats, dfs)
       pooled <- Reduce(`+`, aux) / sum(dfs)
-      logdet <- vapply(mats, function(m) log(det(m)), numeric(1L))
-      minus2logM <- sum(dfs) * log(det(pooled)) - sum(logdet * dfs)
+      logdet <- vapply(mats, safe_logdet, numeric(1L))
+      logdet_p <- safe_logdet(pooled)
+      if (!is.finite(logdet_p) || any(!is.finite(logdet))) {
+        return(list(chi_sq = NA_real_, df = NA_integer_, p = NA_real_))
+      }
+      minus2logM <- sum(dfs) * logdet_p - sum(logdet * dfs)
       co <- (((2 * p_dim^2) + (3 * p_dim) - 1) / (6 * (p_dim + 1) * (nlev - 1))) *
             (sum(1 / dfs) - (1 / sum(dfs)))
       chi_sq <- as.numeric(minus2logM * (1 - co))
@@ -114,7 +167,11 @@ ManovaOptions <- jaspNg::jasp_options(
 
 .manova_shapiro_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(dep_mat) {
-    sh <- tryCatch(mvShapiroTest::mvShapiro.Test(dep_mat), error = function(e) NULL)
+    # Uniformly rescale only on extreme magnitudes so normal-scale oracle parity is bit-exact
+    centered <- sweep(dep_mat, 2L, colMeans(dep_mat), "-")
+    sc <- max(abs(centered))
+    dep_use <- if (is.finite(sc) && sc > 0 && (sc < 1e-3 || sc > 1e3)) dep_mat / sc else dep_mat
+    sh <- tryCatch(mvShapiroTest::mvShapiro.Test(dep_use), error = function(e) NULL)
     if (!is.null(sh)) {
       list(w = as.numeric(sh$statistic), p = as.numeric(sh$p.value))
     } else {

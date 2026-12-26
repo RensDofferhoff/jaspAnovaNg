@@ -266,25 +266,65 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
     .anova_strip_formula_envs(jaspNg::jasp_strip_model_env(fit))
   }
 
+.anova_rescale_lm <- function(fit, s) {
+  fit_s <- fit
+  fit_s$coefficients  <- fit$coefficients / s
+  fit_s$residuals     <- fit$residuals / s
+  fit_s$effects       <- fit$effects / s
+  fit_s$fitted.values <- fit$fitted.values / s
+  if (is.data.frame(fit$model) && ncol(fit$model) >= 1L) {
+    fit_s$model[[1L]] <- fit$model[[1L]] / s
+  }
+  fit_s
+}
+
 .anova_compute_anova_obj <- function(fit, sum_of_squares) {
+  if (is.null(fit$df.residual) || fit$df.residual <= 0L) {
+    jaspNg::jasp_validation_error(
+      "Residual degrees of freedom is 0 (no observations remain after fitting model parameters). Remove model terms or use factors with fewer levels."
+    )
+  }
+  y_raw <- as.numeric(fit$model[[1L]])
+  y_spread <- max(abs(y_raw - mean(y_raw)))
+  if (!is.finite(y_spread) || y_spread == 0) {
+    jaspNg::jasp_validation_error("The dependent variable has zero variance (all observations are identical).")
+  }
+  res_max <- max(abs(stats::residuals(fit)))
+  if (!is.finite(res_max) || res_max <= 10 * .Machine$double.eps * max(abs(y_raw), y_spread)) {
+    jaspNg::jasp_validation_error("Residual sum of squares is 0 (the model fits the data with zero residual variance).")
+  }
+
+  s <- if (y_spread < 1e-3 || y_spread > 1e3) y_spread else 1.0
+  fit_use <- if (s != 1.0) .anova_rescale_lm(fit, s) else fit
+
   if (identical(sum_of_squares, "type1")) {
-    stats::anova(fit)
+    res <- stats::anova(fit_use)
   } else if (identical(sum_of_squares, "type2")) {
-    res <- car::Anova(fit, type = 2)
+    res <- tryCatch(
+      car::Anova(fit_use, type = 2),
+      error = function(e) jaspNg::jasp_validation_error(conditionMessage(e))
+    )
     res <- res[res[["Df"]] > 0, , drop = FALSE]
     res[["Mean Sq"]] <- res[["Sum Sq"]] / res[["Df"]]
-    res
   } else {
-    if (anyNA(stats::coef(fit))) {
+    if (anyNA(stats::coef(fit_use))) {
       jaspNg::jasp_validation_error(
         "Your design contains empty cells. Please try a different type of sum of squares or remove an interaction effect from the model."
       )
     }
-    res <- car::Anova(fit, type = 3, singular.ok = FALSE)
+    res <- tryCatch(
+      car::Anova(fit_use, type = 3, singular.ok = FALSE),
+      error = function(e) jaspNg::jasp_validation_error(conditionMessage(e))
+    )
     res <- res[-1L, , drop = FALSE]
     res[["Mean Sq"]] <- res[["Sum Sq"]] / res[["Df"]]
-    res
   }
+
+  if (s != 1.0) {
+    res[["Sum Sq"]]  <- res[["Sum Sq"]] * s * s
+    res[["Mean Sq"]] <- res[["Mean Sq"]] * s * s
+  }
+  res
 }
 
 .anova_table_step <- jaspNg::jasp_step(cache = "auto") %jasp%
@@ -322,7 +362,12 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
   function(fit, df_facs, fixed_factors) {
     inter <- paste(vapply(fixed_factors, .bt, character(1L)), collapse = ":")
     lev_df <- df_facs
-    lev_df$.jasp_abs_res <- abs(stats::residuals(fit))
+    abs_r <- abs(stats::residuals(fit))
+    sc <- max(abs_r)
+    if (!is.finite(sc) || sc == 0) {
+      return(list(f_val = NaN, df1 = NA_real_, df2 = NA_real_, p = NaN, mpr = NA_real_))
+    }
+    lev_df$.jasp_abs_res <- abs_r / sc
     lv_fit <- summary(stats::aov(stats::as.formula(paste(".jasp_abs_res ~", inter)), data = lev_df))[[1L]]
     p_lv <- as.numeric(lv_fit[["Pr(>F)"]][1L])
     list(
@@ -336,8 +381,12 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
 
 .anova_brown_forsythe_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(fit, dep_col, factor_col) {
+    dat <- fit$model
+    yv <- as.numeric(dat[[dep_col]])
+    ys <- max(abs(yv - mean(yv)))
+    if (is.finite(ys) && ys > 0) dat[[dep_col]] <- (yv - mean(yv)) / ys
     one_form <- stats::as.formula(paste(.bt(dep_col), "~", .bt(factor_col)))
-    bf <- tryCatch(onewaytests::bf.test(one_form, data = fit$model, verbose = FALSE), error = function(e) NULL)
+    bf <- tryCatch(onewaytests::bf.test(one_form, data = dat, verbose = FALSE), error = function(e) NULL)
     if (is.null(bf)) return(NULL)
     list(
       df1   = as.numeric(bf$parameter[1L]),
@@ -349,8 +398,12 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
 
 .anova_welch_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(fit, dep_col, factor_col) {
+    dat <- fit$model
+    yv <- as.numeric(dat[[dep_col]])
+    ys <- max(abs(yv - mean(yv)))
+    if (is.finite(ys) && ys > 0) dat[[dep_col]] <- (yv - mean(yv)) / ys
     one_form <- stats::as.formula(paste(.bt(dep_col), "~", .bt(factor_col)))
-    wt <- tryCatch(stats::oneway.test(one_form, data = fit$model, var.equal = FALSE), error = function(e) NULL)
+    wt <- tryCatch(stats::oneway.test(one_form, data = dat, var.equal = FALSE), error = function(e) NULL)
     if (is.null(wt)) return(NULL)
     list(
       df1   = as.numeric(wt$parameter[1L]),
@@ -498,13 +551,13 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
         row_obj$partial_eta <- NA_real_; row_obj$partial_omega <- NA_real_
       } else {
         sfit <- .anova_fit_lm(sub_df, dep_col, red_terms, wls_col = wls_col)
-        stab <- if (identical(sum_of_squares, "type1")) {
-          stats::anova(sfit)
-        } else if (identical(sum_of_squares, "type2")) {
-          a <- car::Anova(sfit, type = 2); a[["Mean Sq"]] <- a[["Sum Sq"]] / a[["Df"]]; a
-        } else {
-          a <- car::Anova(sfit, type = 3, singular.ok = FALSE)[-1L, , drop = FALSE]
-          a[["Mean Sq"]] <- a[["Sum Sq"]] / a[["Df"]]; a
+        stab <- tryCatch(.anova_compute_anova_obj(sfit, sum_of_squares), error = function(e) NULL)
+        if (is.null(stab)) {
+          row_obj$sum_sq <- NA_real_; row_obj$df <- NA_real_; row_obj$mean_sq <- NA_real_
+          row_obj$f_val <- NA_real_; row_obj$p <- NA_real_
+          row_obj$partial_eta <- NA_real_; row_obj$partial_omega <- NA_real_
+          rows[[r]] <- row_obj
+          next
         }
         rn_c <- vapply(rownames(stab), .term_key_canon, character(1L))
         k <- match(.term_key_canon(simple_factor), rn_c)
