@@ -5,7 +5,7 @@ ManovaOptions <- jaspNg::jasp_options(
   dependent              = jaspNg::opt_vars(default = character(0)),
   fixed_factors          = jaspNg::opt_vars(default = character(0), min_levels = 2L),
   random_factors         = jaspNg::opt_vars(default = character(0), min_levels = 2L),
-  model_terms            = jaspNg::opt_list(default = list()),
+  model_terms            = jaspNg::opt_terms(default = list(), include_nuisance = FALSE),
   include_intercept      = jaspNg::opt_bool(default = FALSE),
   test_pillai            = jaspNg::opt_bool(default = TRUE),
   test_wilks             = jaspNg::opt_bool(default = FALSE),
@@ -198,8 +198,8 @@ Manova <- jaspNg::jasp_analysis(
     return(report)
   }
 
-  terms_parsed <- .parse_model_terms(opts$model_terms, default_factors = opts$fixed_factors)
-  if (length(terms_parsed) == 0L) {
+  term_comps <- jaspNg::jasp_parse_model_terms(opts$model_terms, default_factors = opts$fixed_factors, include_nuisance = FALSE)
+  if (length(term_comps) == 0L) {
     jaspNg::jasp_validation_error("At least one model term is required for MANOVA.")
   }
 
@@ -222,7 +222,6 @@ Manova <- jaspNg::jasp_analysis(
   dep_mat <- as.matrix(df[, opts$dependent, drop = FALSE])
   fac_df <- df[, opts$fixed_factors, drop = FALSE]
 
-  term_comps <- lapply(terms_parsed, `[[`, "components")
   decode_case_lbl <- function(raw_case) {
     if (raw_case %in% c("(Intercept)", "Residuals")) return(raw_case)
     parts <- strsplit(gsub("`", "", raw_case, fixed = TRUE), ":", fixed = TRUE)[[1L]]

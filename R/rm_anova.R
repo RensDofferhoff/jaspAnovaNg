@@ -6,8 +6,8 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   repeated_measures_cells = jaspNg::opt_list(default = list()),
   between_subject_factors = jaspNg::opt_vars(default = character(0), min_levels = 2L),
   covariates = jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L),
-  within_model_terms = jaspNg::opt_list(default = list()),
-  between_model_terms = jaspNg::opt_list(default = list()),
+  within_model_terms = jaspNg::opt_terms(default = list(), include_nuisance = FALSE),
+  between_model_terms = jaspNg::opt_terms(default = list(), include_nuisance = FALSE),
   within_components = jaspNg::opt_list(default = list()),
   between_components = jaspNg::opt_list(default = list()),
   sum_of_squares = jaspNg::opt_enum(choices = c("type1", "type2", "type3"), default = "type3"),
@@ -22,7 +22,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   effect_size_partial_omega_squared = jaspNg::opt_bool(default = FALSE),
   effect_size_general_eta_squared = jaspNg::opt_bool(default = FALSE),
   effect_size_ci = jaspNg::opt_bool(default = FALSE),
-  effect_size_ci_level = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+  effect_size_ci_level = jaspNg::opt_ci(default = 0.95),
   vovk_sellke = jaspNg::opt_bool(default = FALSE),
 
   # Assumptions & Sphericity
@@ -33,18 +33,18 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   homogeneity_tests = jaspNg::opt_bool(default = FALSE),
   qq_plot = jaspNg::opt_bool(default = FALSE),
   qq_plot_ci = jaspNg::opt_bool(default = FALSE),
-  qq_plot_ci_level = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+  qq_plot_ci_level = jaspNg::opt_ci(default = 0.95),
 
   # Contrasts
   contrasts = jaspNg::opt_list(default = list()),
   custom_contrasts = jaspNg::opt_list(default = list()),
   contrast_ci = jaspNg::opt_bool(default = FALSE),
-  contrast_ci_level = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+  contrast_ci_level = jaspNg::opt_ci(default = 0.95),
   contrast_effect_size = jaspNg::opt_bool(default = FALSE),
 
   # Post Hoc
   post_hoc_available_terms = jaspNg::opt_list(default = list()),
-  post_hoc_terms = jaspNg::opt_list(default = list()),
+  post_hoc_terms = jaspNg::opt_terms(default = list(), include_nuisance = FALSE),
   post_hoc_correction_tukey = jaspNg::opt_bool(default = FALSE),
   post_hoc_correction_scheffe = jaspNg::opt_bool(default = FALSE),
   post_hoc_correction_bonferroni = jaspNg::opt_bool(default = FALSE),
@@ -52,7 +52,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   post_hoc_correction_fdr = jaspNg::opt_bool(default = FALSE),
   post_hoc_effect_size = jaspNg::opt_bool(default = FALSE),
   post_hoc_ci = jaspNg::opt_bool(default = FALSE),
-  post_hoc_ci_level = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+  post_hoc_ci_level = jaspNg::opt_ci(default = 0.95),
   post_hoc_significance_flag = jaspNg::opt_bool(default = FALSE),
   post_hoc_conditional_table = jaspNg::opt_bool(default = FALSE),
   post_hoc_letter_table = jaspNg::opt_bool(default = FALSE),
@@ -60,7 +60,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
 
   # Marginal Means
   marginal_mean_available_terms = jaspNg::opt_list(default = list()),
-  marginal_mean_terms = jaspNg::opt_list(default = list()),
+  marginal_mean_terms = jaspNg::opt_terms(default = list(), include_nuisance = FALSE),
   marginal_mean_compared_to_zero = jaspNg::opt_bool(default = FALSE),
   marginal_mean_ci_correction = jaspNg::opt_enum(choices = c("none", "bonferroni", "sidak"), default = "none"),
   marginal_mean_bootstrap = jaspNg::opt_bool(default = FALSE),
@@ -76,7 +76,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   simple_effect_size_partial_eta_squared = jaspNg::opt_bool(default = FALSE),
   simple_effect_size_partial_omega_squared = jaspNg::opt_bool(default = TRUE),
   simple_effect_size_ci = jaspNg::opt_bool(default = FALSE),
-  simple_effect_size_ci_level = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+  simple_effect_size_ci_level = jaspNg::opt_ci(default = 0.95),
 
   # Nonparametrics (Friedman & Conover)
   friedman_available_factors = jaspNg::opt_list(default = list()),
@@ -91,7 +91,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   descriptive_plot_separate_plot = jaspNg::opt_var(default = ""),
   descriptive_plot_error_bar = jaspNg::opt_bool(default = FALSE),
   descriptive_plot_error_bar_type = jaspNg::opt_enum(choices = c("ci", "se"), default = "ci"),
-  descriptive_plot_ci_level = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+  descriptive_plot_ci_level = jaspNg::opt_ci(default = 0.95),
   descriptive_plot_error_bar_pooled = jaspNg::opt_bool(default = FALSE),
   descriptive_plot_y_axis_label = jaspNg::opt_string(default = ""),
   normalize_error_bars_descriptives = jaspNg::opt_bool(default = TRUE),
@@ -101,7 +101,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   bar_plot_separate_plots = jaspNg::opt_var(default = ""),
   bar_plot_error_bars = jaspNg::opt_bool(default = FALSE),
   bar_plot_error_bar_type = jaspNg::opt_enum(choices = c("ci", "se"), default = "ci"),
-  bar_plot_ci_interval = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+  bar_plot_ci_interval = jaspNg::opt_ci(default = 0.95),
   bar_plot_horizontal_zero_fix = jaspNg::opt_bool(default = TRUE),
   normalize_error_bars_barplot = jaspNg::opt_bool(default = TRUE),
   label_y_axis_two = jaspNg::opt_string(default = ""),
@@ -117,7 +117,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
   restricted_models = jaspNg::opt_list(default = list()),
   restricted_available_coefficients = jaspNg::opt_bool(default = FALSE),
   restricted_bootstrap = jaspNg::opt_bool(default = FALSE),
-  restricted_bootstrap_ci_level = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+  restricted_bootstrap_ci_level = jaspNg::opt_ci(default = 0.95),
   restricted_bootstrap_samples = jaspNg::opt_int(default = 1000L, min = 2L, max = 100000L),
   restricted_heterogeneity_correction = jaspNg::opt_string(default = "none"),
   restricted_informed_hypothesis_test_for_all_models = jaspNg::opt_bool(default = FALSE),
@@ -607,9 +607,9 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
   s2o <- rm_info$safe_to_orig
 
   rm_names <- vapply(rm_factors, `[[`, character(1L), "name")
-  w_terms_orig <- lapply(.parse_model_terms(opts$within_model_terms, default_factors = rm_names), `[[`, "components")
+  w_terms_orig <- jaspNg::jasp_parse_model_terms(opts$within_model_terms, default_factors = rm_names, include_nuisance = FALSE)
   b_terms_orig <- if (length(opts$between_subject_factors) > 0L || length(opts$covariates) > 0L) {
-    lapply(.parse_model_terms(opts$between_model_terms, default_factors = opts$between_subject_factors, default_covs = opts$covariates), `[[`, "components")
+    jaspNg::jasp_parse_model_terms(opts$between_model_terms, default_factors = opts$between_subject_factors, default_covs = opts$covariates, include_nuisance = FALSE)
   } else list()
 
   map_term_to_safe <- function(comps) {
@@ -619,20 +619,19 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
   w_safe <- Filter(function(x) length(x) > 0L, lapply(w_terms_orig, map_term_to_safe))
   b_safe <- Filter(function(x) length(x) > 0L, lapply(b_terms_orig, map_term_to_safe))
 
+  safe_one_display <- function(p) {
+    o <- jaspNg::jasp_safe_lookup(s2o, p, default = p)
+    if (o %in% rm_names) o else data$display_name(o)
+  }
   safe_term_display <- function(tr) {
     if (identical(tr, "Residuals")) return("Residuals")
-    parts <- strsplit(tr, ":", fixed = TRUE)[[1L]]
-    origs <- unname(s2o[parts])
-    disp <- vapply(origs, function(o) {
-      if (o %in% rm_names) o else tryCatch(data$display_name(o), error = function(e) o)
-    }, character(1L))
-    paste(disp, collapse = " \u273B ")
+    jaspNg::jasp_format_term(tr, data = safe_one_display, sep = " \u273B ")
   }
 
   want_gg   <- isTRUE(opts$sphericity_correction_greenhouse_geisser)
   want_hf   <- isTRUE(opts$sphericity_correction_huynh_feldt)
   want_none <- isTRUE(opts$sphericity_correction_none) || (!want_gg && !want_hf)
-  es_ci_lvl <- .norm_ci_a(opts$effect_size_ci_level)
+  es_ci_lvl <- opts$effect_size_ci_level
   pool_fu   <- isTRUE(opts$pool_error_term_followup)
   ss_type   <- if (identical(opts$sum_of_squares, "type2")) 2L else 3L
 
@@ -801,7 +800,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
   })
   ss_roman <- switch(opts$sum_of_squares, type1 = "I", type2 = "II", "III")
   report$table("within", "Within Subjects Effects", columns = w_cols, rows = w_rows_out,
-               footnotes = .make_fn_a(sprintf("Type %s Sum of Squares", ss_roman)))
+               footnotes = sprintf("Type %s Sum of Squares", ss_roman))
 
   # 2. Between Subjects Effects table
   b_cols <- list(
@@ -826,7 +825,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     r[bk]
   })
   report$table("between", "Between Subjects Effects", columns = b_cols, rows = b_rows_out,
-               footnotes = .make_fn_a(sprintf("Type %s Sum of Squares", ss_roman)))
+               footnotes = sprintf("Type %s Sum of Squares", ss_roman))
 
   # 3. Sphericity table
   if (isTRUE(opts$sphericity_tests) && length(rm_tabs$sph_rows) > 0L) {
@@ -891,8 +890,8 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
   }
 
   # 6. Marginal Means, Post Hoc, Contrasts — per-item steps reusing cached afex_res via STEP_REF:
-  mm_orig <- .parse_term_list(opts$marginal_mean_terms)
-  ph_orig <- .parse_term_list(opts$post_hoc_terms)
+  mm_orig <- opts$marginal_mean_terms
+  ph_orig <- opts$post_hoc_terms
   c_orig  <- .parse_contrasts(opts$contrasts)
 
   mm_safe <- Filter(function(x) length(x) > 0L, lapply(mm_orig, map_term_to_safe))
@@ -946,7 +945,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
   }
 
   # 6b. Post Hoc (loop outside per term; apply p-adj & CI outside)
-  ph_ci_lvl <- .norm_ci_a(opts$post_hoc_ci_level)
+  ph_ci_lvl <- opts$post_hoc_ci_level
   ph_pct <- as.integer(round(ph_ci_lvl * 100))
   want_tukey   <- isTRUE(opts$post_hoc_correction_tukey)
   want_scheffe <- isTRUE(opts$post_hoc_correction_scheffe)
@@ -1010,7 +1009,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
   }
 
   # 6c. Contrasts (loop outside per contrast spec; apply CI & effect size outside)
-  c_ci_lvl <- .norm_ci_a(opts$contrast_ci_level)
+  c_ci_lvl <- opts$contrast_ci_level
   cpct <- as.integer(round(c_ci_lvl * 100))
   for (cs in c_safe) {
     v <- cs$variable
@@ -1078,7 +1077,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     report$table(sprintf("contrasts/%s_%s", ct, v),
                  sprintf("%s Contrast - %s", ct_title, safe_term_display(v)),
                  columns = c_cols, rows = lapply(rows, function(r) r[ck]),
-                 footnotes = .make_fn_a(c_fns))
+                 footnotes = c_fns)
   }
 
   # 7. Friedman & Conover nonparametric tests
@@ -1104,7 +1103,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
           factor = fw_disp,
           chi_sq = fr$chi_sq, df = fr$df, p = fr$p, kendall_w = fr$kendall_w
         )),
-        footnotes = .make_fn_a(fr_fns)
+        footnotes = fr_fns
       )
       if (!is.null(fr$conover)) {
         con_fns <- c(
@@ -1128,7 +1127,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
             jaspNg::jasp_col("p_holm", "p_holm", "pvalue")
           ),
           rows = fr$conover,
-          footnotes = .make_fn_a(con_fns)
+          footnotes = con_fns
         )
       }
     }
@@ -1156,12 +1155,12 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     desc_sep = map_axis(opts$descriptive_plot_separate_plot),
     desc_ci = isTRUE(opts$descriptive_plot_error_bar),
     desc_err_type = opts$descriptive_plot_error_bar_type,
-    desc_ci_lvl = .norm_ci_a(opts$descriptive_plot_ci_level),
+    desc_ci_lvl = opts$descriptive_plot_ci_level,
     bar_x = map_axis(opts$bar_plot_horizontal_axis),
     bar_sep = map_axis(opts$bar_plot_separate_plots),
     bar_err = isTRUE(opts$bar_plot_error_bars),
     bar_err_type = opts$bar_plot_error_bar_type,
-    bar_ci_lvl = .norm_ci_a(opts$bar_plot_ci_interval),
+    bar_ci_lvl = opts$bar_plot_ci_interval,
     bar_zero = isTRUE(opts$bar_plot_horizontal_zero_fix),
     rc_x = map_axis(opts$rain_cloud_horizontal_axis),
     rc_sep = map_axis(opts$rain_cloud_separate_plots),
@@ -1169,7 +1168,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     rc_y_label = opts$rain_cloud_y_axis_label,
     qq_plot = isTRUE(opts$qq_plot),
     resid_vec = rm_tabs$resid_vec,
-    qq_ci_lvl = if (isTRUE(opts$qq_plot_ci)) .norm_ci_a(opts$qq_plot_ci_level) else NULL
+    qq_ci_lvl = if (isTRUE(opts$qq_plot_ci)) opts$qq_plot_ci_level else NULL
   )
 
   report

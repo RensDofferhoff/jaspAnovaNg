@@ -24,10 +24,10 @@
   }
 
   shared <- list(
-    model_terms = jaspNg::opt_list(default = list()),
+    model_terms = jaspNg::opt_terms(default = list(), include_nuisance = TRUE),
     components  = jaspNg::opt_list(default = list()),
     components2 = jaspNg::opt_list(default = list()),
-    single_model_terms = jaspNg::opt_list(default = list()),
+    single_model_terms = jaspNg::opt_terms(default = list(), include_nuisance = FALSE),
 
     # DefaultOptions & BayesFactorOrder
     bayes_factor_type  = jaspNg::opt_enum(choices = c("BF10", "BF01", "LogBF10"), default = "BF10"),
@@ -37,7 +37,7 @@
     effects            = jaspNg::opt_bool(default = FALSE),
     effects_type       = jaspNg::opt_enum(choices = c("allModels", "matchedModels"), default = "allModels"),
     descriptives       = jaspNg::opt_bool(default = FALSE),
-    credible_interval  = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+    credible_interval  = jaspNg::opt_ci(default = 0.95),
     posterior_estimates = jaspNg::opt_bool(default = FALSE),
     cri_table          = jaspNg::opt_bool(default = FALSE),
     group_posterior    = jaspNg::opt_enum(choices = c("grouped", "individual"), default = "grouped"),
@@ -55,7 +55,7 @@
 
     # Post Hoc
     post_hoc_available_terms = jaspNg::opt_list(default = list()),
-    post_hoc_terms           = jaspNg::opt_list(default = list()),
+    post_hoc_terms           = jaspNg::opt_terms(default = list(), include_nuisance = FALSE),
     post_hoc_null_control    = jaspNg::opt_bool(default = TRUE),
 
     # AdditionalOptions (priors, marginality, numerical accuracy, seed)
@@ -75,7 +75,7 @@
     bernoulli_parameter       = jaspNg::opt_number(default = 0.5, min = 0.001, max = 0.999),
     wilson_parameter_lambda   = jaspNg::opt_number(default = 1.0, min = 0.001, max = 1000.0),
     castillo_parameter_u      = jaspNg::opt_number(default = 1.0, min = 0.001, max = 1000.0),
-    inclusion_probability     = jaspNg::opt_number(default = 0.5, min = 0.0, max = 1.0),
+    inclusion_probability     = jaspNg::opt_proportion(default = 0.5),
     scale_fixed_effects       = jaspNg::opt_number(default = 0.5, min = 0.001, max = 100.0),
     is_nuisance_value         = jaspNg::opt_bool(default = FALSE),
     enforce_principle_of_marginality_fixed_effects  = jaspNg::opt_bool(default = TRUE),
@@ -96,14 +96,14 @@
     descriptive_plot_separate_lines    = jaspNg::opt_var(default = ""),
     descriptive_plot_separate_plot     = jaspNg::opt_var(default = ""),
     descriptive_plot_ci                = jaspNg::opt_bool(default = TRUE),
-    descriptive_plot_ci_level          = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+    descriptive_plot_ci_level          = jaspNg::opt_ci(default = 0.95),
 
     bar_plot_variables          = jaspNg::opt_list(default = list()),
     bar_plot_horizontal_axis    = jaspNg::opt_var(default = ""),
     bar_plot_separate_plots     = jaspNg::opt_var(default = ""),
     bar_plot_error_bars         = jaspNg::opt_bool(default = FALSE),
     bar_plot_error_bar_type     = jaspNg::opt_enum(choices = c("ci", "se"), default = "ci"),
-    bar_plot_ci_interval        = jaspNg::opt_number(default = 0.95, min = 0.01, max = 99.99),
+    bar_plot_ci_interval        = jaspNg::opt_ci(default = 0.95),
     bar_plot_horizontal_zero_fix = jaspNg::opt_bool(default = TRUE),
 
     rain_cloud_available_factors   = jaspNg::opt_list(default = list()),
@@ -139,7 +139,7 @@ AnovaRepeatedMeasuresBayesianOptions <- .banova_shared_option_defs("rm")
     return(report)
   }
 
-  terms_parsed <- .parse_model_terms(opts$model_terms, default_factors = all_facs, default_covs = covs)
+  terms_parsed <- jaspNg::jasp_parse_model_terms(opts$model_terms, default_factors = all_facs, default_covs = covs, include_nuisance = TRUE)
   if (length(terms_parsed) == 0L) {
     jaspNg::jasp_validation_error("At least one model term is required.")
   }
@@ -192,11 +192,12 @@ AnovaRepeatedMeasuresBayesianOptions <- .banova_shared_option_defs("rm")
     }
   }
 
+  safe_one_display <- function(p) {
+    o <- jaspNg::jasp_safe_lookup(s2o, p, default = p)
+    data$display_name(o)
+  }
   safe_display_fn <- function(tr) {
-    parts <- strsplit(tr, ":", fixed = TRUE)[[1L]]
-    origs <- unname(s2o[parts])
-    disp <- vapply(origs, function(o) tryCatch(data$display_name(o), error = function(e) o), character(1L))
-    paste(disp, collapse = " \u273B ")
+    jaspNg::jasp_format_term(tr, data = safe_one_display, sep = " \u273B ")
   }
 
   # Map post-hoc & plot axes to safe names
@@ -210,15 +211,13 @@ AnovaRepeatedMeasuresBayesianOptions <- .banova_shared_option_defs("rm")
   opts_mod$.rc_x_safe       <- map1(opts$rain_cloud_horizontal_axis)
   opts_mod$.rc_sep_safe     <- map1(opts$rain_cloud_separate_plots)
   if (length(opts$post_hoc_terms) > 0L) {
-    ph_orig <- .parse_term_list(opts$post_hoc_terms)
-    opts_mod$post_hoc_terms <- Filter(function(x) length(x) > 0L, lapply(ph_orig, function(v) {
+    opts_mod$post_hoc_terms <- Filter(function(x) length(x) > 0L, lapply(opts$post_hoc_terms, function(v) {
       sv <- unname(n2s[v]); sv[!is.na(sv)]
     }))
   }
-  smi_parsed <- .parse_model_terms(opts$single_model_terms)
   smi_safe <- character(0)
-  for (tm in smi_parsed) {
-    sv <- unname(n2s[tm$components])
+  for (comps in opts$single_model_terms) {
+    sv <- unname(n2s[comps])
     sv <- sv[!is.na(sv)]
     if (length(sv) > 0L) smi_safe <- c(smi_safe, paste(sv, collapse = ":"))
   }
@@ -310,7 +309,7 @@ AnovaRepeatedMeasuresBayesian <- jaspNg::jasp_analysis(
   rm_names <- vapply(rm_factors, `[[`, character(1L), "name")
 
   default_facs <- c(rm_names, opts$between_subject_factors)
-  terms_parsed <- .parse_model_terms(opts$model_terms, default_factors = default_facs, default_covs = opts$covariates)
+  terms_parsed <- jaspNg::jasp_parse_model_terms(opts$model_terms, default_factors = default_facs, default_covs = opts$covariates, include_nuisance = TRUE)
 
   effect_terms <- character(0)
   nuisance_terms <- character(0)
@@ -324,16 +323,14 @@ AnovaRepeatedMeasuresBayesian <- jaspNg::jasp_analysis(
   }
   nuisance_terms <- unique(c(nuisance_terms, "subject"))
 
+  safe_one_display <- function(p) {
+    if (identical(p, "subject")) return("subject")
+    o <- jaspNg::jasp_safe_lookup(s2o, p, default = p)
+    if (o %in% rm_names) o else data$display_name(o)
+  }
   safe_display_fn <- function(tr) {
     if (identical(tr, "subject")) return("subject")
-    parts <- strsplit(tr, ":", fixed = TRUE)[[1L]]
-    disp <- vapply(parts, function(p) {
-      if (identical(p, "subject")) return("subject")
-      o <- unname(s2o[p])
-      if (is.na(o)) return(p)
-      if (o %in% rm_names) o else tryCatch(data$display_name(o), error = function(e) o)
-    }, character(1L))
-    paste(disp, collapse = " \u273B ")
+    jaspNg::jasp_format_term(tr, data = safe_one_display, sep = " \u273B ")
   }
 
   opts_mod <- opts
@@ -346,15 +343,13 @@ AnovaRepeatedMeasuresBayesian <- jaspNg::jasp_analysis(
   opts_mod$.rc_x_safe       <- map1(opts$rain_cloud_horizontal_axis)
   opts_mod$.rc_sep_safe     <- map1(opts$rain_cloud_separate_plots)
   if (length(opts$post_hoc_terms) > 0L) {
-    ph_orig <- .parse_term_list(opts$post_hoc_terms)
-    opts_mod$post_hoc_terms <- Filter(function(x) length(x) > 0L, lapply(ph_orig, function(v) {
+    opts_mod$post_hoc_terms <- Filter(function(x) length(x) > 0L, lapply(opts$post_hoc_terms, function(v) {
       sv <- unname(n2s[v]); sv[!is.na(sv)]
     }))
   }
-  smi_parsed <- .parse_model_terms(opts$single_model_terms)
   smi_safe <- character(0)
-  for (tm in smi_parsed) {
-    sv <- unname(n2s[tm$components])
+  for (comps in opts$single_model_terms) {
+    sv <- unname(n2s[comps])
     sv <- sv[!is.na(sv)]
     if (length(sv) > 0L) smi_safe <- c(smi_safe, paste(sv, collapse = ":"))
   }

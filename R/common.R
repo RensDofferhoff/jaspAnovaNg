@@ -1,99 +1,11 @@
 # Shared helpers for all 7 analyses in `jaspAnovaNg` (Classical + Bayesian).
 
-.norm_ci_a <- function(v) {
-  v <- as.numeric(v)[1L]
-  if (is.finite(v) && v > 1.0 && v < 100.0) v / 100.0 else v
-}
-
 .vovk_sellke_mpr_a <- function(p) {
   jaspBayesNg::jb_vovk_sellke_mpr(p)
 }
 
-.make_fn_a <- function(texts) {
-  if (is.null(texts) || length(texts) == 0L) return(NULL)
-  texts <- as.character(unlist(texts, use.names = FALSE))
-  texts <- texts[nzchar(texts)]
-  if (length(texts) == 0L) return(NULL)
-  lapply(seq_along(texts), function(i) jaspNg::jasp_footnote(paste0("fn", i), texts[i]))
-}
-
-.unwrap_val <- function(x) {
-  if (is.list(x) && !is.null(names(x)) && "value" %in% names(x)) x$value else x
-}
-
-#' Normalize JASP `modelTerms` / `withinModelTerms` / `marginalMeanTerms` / `postHocTerms` into
-#' a list of character vectors of component names (plus optional `isNuisance` flag).
-.parse_model_terms <- function(raw, default_factors = character(0), default_covs = character(0),
-                               include_interactions = TRUE) {
-  val <- .unwrap_val(raw)
-  out <- list()
-  if (is.list(val) && length(val) > 0L) {
-    for (item in val) {
-      if (is.list(item) && !is.null(names(item)) && "components" %in% names(item)) {
-        comps <- as.character(unlist(item$components, use.names = FALSE))
-        comps <- comps[nzchar(comps)]
-        if (length(comps) > 0L) {
-          out[[length(out) + 1L]] <- list(
-            components = comps,
-            is_nuisance = isTRUE(item$isNuisance)
-          )
-        }
-      } else {
-        comps <- as.character(unlist(.unwrap_val(item), use.names = FALSE))
-        comps <- comps[nzchar(comps)]
-        if (length(comps) > 0L) {
-          out[[length(out) + 1L]] <- list(components = comps, is_nuisance = FALSE)
-        }
-      }
-    }
-  } else if (is.character(val) && length(val) > 0L) {
-    for (nm in val[nzchar(val)]) {
-      out[[length(out) + 1L]] <- list(components = nm, is_nuisance = FALSE)
-    }
-  }
-  if (length(out) > 0L) return(out)
-
-  # Default factorial expansion for fixed factors + additive covariates
-  facs <- default_factors[nzchar(default_factors)]
-  covs <- default_covs[nzchar(default_covs)]
-  if (length(facs) > 0L) {
-    max_ord <- if (isTRUE(include_interactions)) length(facs) else 1L
-    for (k in seq_len(max_ord)) {
-      cm <- utils::combn(facs, k, simplify = FALSE)
-      for (cvec in cm) {
-        out[[length(out) + 1L]] <- list(components = cvec, is_nuisance = FALSE)
-      }
-    }
-  }
-  for (cv in covs) {
-    out[[length(out) + 1L]] <- list(components = cv, is_nuisance = FALSE)
-  }
-  out
-}
-
-.parse_term_list <- function(raw) {
-  val <- .unwrap_val(raw)
-  out <- list()
-  if (is.character(val)) {
-    for (s in val[nzchar(val)]) out[[length(out) + 1L]] <- s
-    return(out)
-  }
-  if (is.list(val)) {
-    for (el in val) {
-      if (is.list(el) && !is.null(names(el)) && "components" %in% names(el)) {
-        v <- as.character(unlist(el$components, use.names = FALSE))
-      } else {
-        v <- as.character(unlist(.unwrap_val(el), use.names = FALSE))
-      }
-      v <- v[nzchar(v)]
-      if (length(v) > 0L) out[[length(out) + 1L]] <- v
-    }
-  }
-  out
-}
-
 .parse_contrasts <- function(raw) {
-  val <- .unwrap_val(raw)
+  val <- jaspNg::jasp_unwrap_qml(raw)
   out <- list()
   if (!is.list(val) || length(val) == 0L) return(out)
   for (el in val) {
@@ -108,7 +20,7 @@
 }
 
 .parse_rm_factors <- function(raw) {
-  val <- .unwrap_val(raw)
+  val <- jaspNg::jasp_unwrap_qml(raw)
   out <- list()
   if (!is.list(val) || length(val) == 0L) return(out)
   for (el in val) {
@@ -124,7 +36,7 @@
 }
 
 .parse_rm_cells <- function(raw) {
-  val <- .unwrap_val(raw)
+  val <- jaspNg::jasp_unwrap_qml(raw)
   as.character(unlist(val, use.names = FALSE))
 }
 
@@ -135,12 +47,7 @@
 }
 
 .term_display_str <- function(comps, data = NULL) {
-  lbls <- if (!is.null(data)) {
-    vapply(comps, function(c) tryCatch(data$display_name(c), error = function(e) c), character(1L))
-  } else {
-    comps
-  }
-  paste(lbls, collapse = " \u273B ")
+  jaspNg::jasp_format_term(list(components = comps), data = data, sep = " \u273B ")
 }
 
 .term_key_canon <- function(term_str) {
@@ -297,7 +204,6 @@
                                      rc_x = NULL, rc_sep = NULL, rc_horiz = FALSE, rc_y_label = NULL,
                                      qq_plot = FALSE, resid_vec = NULL, qq_ci_lvl = NULL) {
   disp <- function(nm) tryCatch(data$display_name(nm), error = function(e) nm)
-  clean_id <- function(s) gsub("[^A-Za-z0-9_]+", "_", as.character(s))
 
   # Helper to slice data by an optional separate-plots factor
   make_slices <- function(sep_col, exclude_cols) {
@@ -308,13 +214,13 @@
         lv <- lvls[i]
         m <- as.character(fac_df[[sep_col]]) == lv
         list(
-          suffix = paste0("_", i, "_", clean_id(lv)),
+          id_for = function(base) jaspNg::jasp_safe_slug_id(base, lv, idx = i),
           title_suffix = sprintf(" (%s: %s)", sep_lbl, lv),
           mask = m
         )
       })
     } else {
-      list(list(suffix = "", title_suffix = "", mask = rep(TRUE, length(y))))
+      list(list(id_for = function(base) base, title_suffix = "", mask = rep(TRUE, length(y))))
     }
   }
 
@@ -382,7 +288,7 @@
         p_w <- 540L
       }
       report$plot(
-        paste0("plots/descriptives", sl$suffix),
+        sl$id_for("plots/descriptives"),
         sprintf("Descriptives Plot \u2014 %s%s", y_label, sl$title_suffix),
         spec,
         width = p_w, height = 320L
@@ -418,7 +324,7 @@
         width = 440L, height = 300L
       )
       report$plot(
-        paste0("plots/bar", sl$suffix),
+        sl$id_for("plots/bar"),
         sprintf("Bar Plot \u2014 %s%s", y_label, sl$title_suffix),
         spec,
         width = 460L, height = 320L
@@ -442,7 +348,7 @@
         selectable  = !is.null(rids)
       )
       report$plot(
-        paste0("plots/raincloud", sl$suffix),
+        sl$id_for("plots/raincloud"),
         sprintf("Raincloud Plot \u2014 %s%s", rc_ylbl, sl$title_suffix),
         spec,
         width = 480L, height = 340L

@@ -377,10 +377,8 @@
   probs <- c(alpha, 1 - alpha)
 
   # Global unconditional model weights across sampled models
-  lse_all <- matrixStats::logSumExp(log_weights)
-  w_all <- exp(log_weights - lse_all)
-  w_all[!is.finite(w_all)] <- 0.0
-  if (sum(w_all) <= 0) w_all <- rep(1 / n_s, n_s) else w_all <- w_all / sum(w_all)
+  w_all <- jaspBayesNg::jb_compute_php_from_log_bfs(log_weights)
+  if (sum(w_all) <= 0) w_all <- rep(1 / n_s, n_s)
 
   all_pnames <- unique(unlist(lapply(sample_list, function(s) colnames(s$fixed_mat)), use.names = FALSE))
   all_pnames <- .banova_order_param_names(all_pnames, term_order, df_safe, cov_safe)
@@ -390,10 +388,8 @@
   for (i in seq_along(all_pnames)) {
     pn <- all_pnames[i]
     present <- which(vapply(sample_list, function(s) pn %in% colnames(s$fixed_mat), logical(1L)))
-    lse_p <- matrixStats::logSumExp(log_weights[present])
-    w_p <- exp(log_weights[present] - lse_p)
-    w_p[!is.finite(w_p)] <- 0.0
-    if (sum(w_p) <= 0) w_p <- rep(1 / length(present), length(present)) else w_p <- w_p / sum(w_p)
+    w_p <- jaspBayesNg::jb_compute_php_from_log_bfs(log_weights[present])
+    if (sum(w_p) <= 0) w_p <- rep(1 / length(present), length(present))
 
     # Exact mixture mean & SD (law of total variance) + deterministic weighted quantiles
     means_k <- numeric(length(present))
@@ -982,7 +978,7 @@
       jaspNg::jasp_col("error_pct", "error %", "number")
     ),
     rows = mc_rows,
-    footnotes = .make_fn_a(mc_fn)
+    footnotes = mc_fn
   )
 
   # 2. Analysis of Effects (`allModels` vs `matchedModels`, strictly in log-space)
@@ -1030,13 +1026,13 @@
         jaspNg::jasp_col("bf_incl", bf_incl_lbl, "number")
       ),
       rows = eff_rows,
-      footnotes = .make_fn_a(eff_fn)
+      footnotes = eff_fn
     )
   }
 
   # 3. Descriptives with Credible Interval
   if (isTRUE(opts$descriptives) && length(fac_safe) > 0L) {
-    ci_lvl <- .norm_ci_a(opts$credible_interval)
+    ci_lvl <- opts$credible_interval
     d_rows <- .descriptives_grouped_df(df_safe[[dep_safe]], df_safe[, fac_safe, drop = FALSE], ci_level = ci_lvl)
     ci_pct <- as.integer(round(ci_lvl * 100))
     d_cols <- c(
@@ -1057,7 +1053,7 @@
   }
 
   # 4. Model-Averaged Posterior Summary / R² / Posterior Plots / Bayesian Q-Q Plot (True BMA)
-  ci_lvl <- .norm_ci_a(opts$credible_interval)
+  ci_lvl <- opts$credible_interval
   ci_pct <- as.integer(round(ci_lvl * 100))
   cov_safe <- opts$.cov_safe %||% character(0)
   mcmc_iters <- if (identical(opts$sampling_method_mcmc, "auto")) 1000L else as.integer(opts$samples_mcmc)
@@ -1149,7 +1145,7 @@
             jaspNg::jasp_col("ci_hi", sprintf("%d%% CI Upper", ci_pct), "number")
           ),
           rows = pe_rows,
-          footnotes = .make_fn_a(bma_omitted_fn)
+          footnotes = bma_omitted_fn
         )
       }
 
@@ -1168,7 +1164,7 @@
             ci_lo = as.numeric(bma_res$rsq$ci_lo),
             ci_hi = as.numeric(bma_res$rsq$ci_hi)
           )),
-          footnotes = .make_fn_a(bma_omitted_fn)
+          footnotes = bma_omitted_fn
         )
       }
 
@@ -1336,7 +1332,7 @@
   }
 
   # 5. Bayesian Post Hoc Comparisons (Westfall 1997 multiplicity adjustment)
-  ph_terms <- .parse_term_list(opts$post_hoc_terms)
+  ph_terms <- jaspNg::jasp_parse_model_terms(opts$post_hoc_terms, include_nuisance = FALSE)
   if (length(ph_terms) > 0L) {
     ph_bf_lbl <- switch(
       opts$bayes_factor_type,
@@ -1416,7 +1412,7 @@
           ),
           rows = ph_rows,
           footnotes = if (isTRUE(opts$post_hoc_null_control)) {
-            .make_fn_a("The posterior odds have been corrected for multiple testing by fixing to 0.5 the prior probability that the null hypothesis holds across all comparisons (Westfall, Johnson, & Utts, 1997).")
+            jaspBayesNg::jb_westfall_post_hoc_footnote()
           } else NULL
         )
       }
@@ -1437,12 +1433,12 @@
     desc_sep = opts$.desc_sep_safe %||% "",
     desc_ci = isTRUE(opts$descriptive_plot_ci),
     desc_err_type = "ci",
-    desc_ci_lvl = .norm_ci_a(opts$descriptive_plot_ci_level),
+    desc_ci_lvl = opts$descriptive_plot_ci_level,
     bar_x = opts$.bar_x_safe %||% "",
     bar_sep = opts$.bar_sep_safe %||% "",
     bar_err = isTRUE(opts$bar_plot_error_bars),
     bar_err_type = opts$bar_plot_error_bar_type,
-    bar_ci_lvl = .norm_ci_a(opts$bar_plot_ci_interval),
+    bar_ci_lvl = opts$bar_plot_ci_interval,
     bar_zero = isTRUE(opts$bar_plot_horizontal_zero_fix),
     rc_x = opts$.rc_x_safe %||% "",
     rc_sep = opts$.rc_sep_safe %||% "",

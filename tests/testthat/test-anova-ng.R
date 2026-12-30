@@ -714,3 +714,57 @@ test_that("Layer 4: Wave 2B P0 & P1 regression coverage across Classical, RM, an
   brm_qq <- Filter(function(n) identical(n$type, "plot") && identical(n$id, "plots/qq"), res_brm$document$nodes)[[1L]]
   expect_true(grepl("jasp_select", jsonlite::toJSON(brm_qq$spec, auto_unbox = TRUE), fixed = TRUE))
 })
+
+test_that("Consolidated jaspNg/jaspBayesNg APIs: opt_ci, opt_proportion, and opt_terms data.frame/nuisance", {
+  set.seed(202)
+  df <- data.frame(
+    y  = c(rnorm(12, 10, 1.5), rnorm(12, 12, 1.5), rnorm(12, 11, 1.5), rnorm(12, 14, 1.5)),
+    f1 = factor(rep(c("Low", "High"), each = 24L)),
+    f2 = factor(rep(rep(c("Ctrl", "Trt"), each = 12L), times = 2L))
+  )
+
+  # opt_ci() accepts 0.90, 90, and "90%" identically on Anova post-hoc CI
+  ph_lo <- vapply(list(0.90, 90, "90%"), function(lv) {
+    r <- jaspNg::jasp_test_run(
+      jaspAnovaNg::Anova, df,
+      list(
+        dependent = "y",
+        fixedFactors = list("f1"),
+        modelTerms = data.frame(components = I(list("f1")), stringsAsFactors = FALSE),
+        postHocTerms = list("f1"),
+        postHocCi = TRUE,
+        postHocCiLevel = lv
+      )
+    )
+    jaspNg::expect_valid_document(r$document)
+    as.numeric(r$table("posthoc/f1")$rows[[1L]]$ci_lo)
+  }, numeric(1L))
+  expect_equal(ph_lo, rep(ph_lo[[1L]], 3L), tolerance = 1e-12)
+
+  # opt_terms(include_nuisance = TRUE) + opt_proportion("50%") on AnovaBayesian
+  mt_df <- data.frame(
+    components = I(list("f1", "f2")),
+    isNuisance = c(TRUE, FALSE),
+    stringsAsFactors = FALSE
+  )
+  r_ba <- jaspNg::jasp_test_run(
+    jaspAnovaNg::AnovaBayesian, df,
+    list(
+      dependent = "y",
+      fixedFactors = list("f1", "f2"),
+      modelTerms = mt_df,
+      modelPrior = "betaBinomial",
+      inclusionProbability = "50%",
+      samplingMethodNumericAccuracy = "manual",
+      samplesNumericAccuracy = 300L,
+      setSeed = TRUE,
+      seed = 1L
+    )
+  )
+  jaspNg::expect_valid_document(r_ba$document)
+  mc_rows <- r_ba$table("model_comparison")$rows
+  expect_equal(length(mc_rows), 2L)
+  p_m_data <- vapply(mc_rows, function(row) as.numeric(row$p_m_data), numeric(1L))
+  expect_equal(sum(p_m_data), 1.0, tolerance = 1e-6)
+  expect_true(any(grepl("Null model \\(incl\\. f1\\)", vapply(mc_rows, `[[`, character(1L), "model"))))
+})
