@@ -19,6 +19,7 @@ Imports:
     jaspBayesNg,
     jaspGraphsNg,
     jaspNg,
+    jaspStatsNg,
     matrixStats,
     multcomp,
     mvShapiroTest,
@@ -34,4 +35,5 @@ URL: https://github.com/RensDofferhoff/jaspAnovaNg
 Remotes:
     RensDofferhoff/jaspNg,
     RensDofferhoff/jaspGraphsNg,
-    RensDofferhoff/jaspBayesNg
+    RensDofferhoff/jaspBayesNg,
+    RensDofferhoff/jaspStatsNg

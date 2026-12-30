@@ -233,8 +233,8 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
                   include_aov = isTRUE(pool_followup))
   ))
   list(
-    fit  = .anova_strip_formula_envs(fit),
-    form = .anova_strip_formula_envs(form)
+    fit  = jaspNg::jasp_strip_model_env(fit),
+    form = jaspNg::jasp_strip_model_env(form)
   )
 }
 
@@ -426,11 +426,11 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
 
 .rm_levene_cell_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(wide_sub, cell, bt_orig, cv_orig) {
-    inter <- paste(vapply(bt_orig, .bt, character(1L)), collapse = ":")
+    inter <- paste(jaspNg::jasp_backtick(bt_orig), collapse = ":")
     rhs_d <- if (length(cv_orig) > 0L) {
-      paste(c(inter, vapply(cv_orig, .bt, character(1L))), collapse = " + ")
+      paste(c(inter, jaspNg::jasp_backtick(cv_orig)), collapse = " + ")
     } else inter
-    d_aov <- stats::aov(stats::as.formula(paste(.bt(cell), "~", rhs_d)), data = wide_sub)
+    d_aov <- stats::aov(stats::as.formula(paste(jaspNg::jasp_backtick(cell), "~", rhs_d)), data = wide_sub)
     tmp_df <- wide_sub
     tmp_df$.jasp_abs_res <- abs(stats::residuals(d_aov))
     lv <- summary(stats::aov(stats::as.formula(paste(".jasp_abs_res ~", inter)), data = tmp_df))[[1L]]
@@ -441,7 +441,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
       df1   = as.integer(lv[["Df"]][1L]),
       df2   = as.integer(lv[["Df"]][2L]),
       p     = p_lv,
-      mpr   = .vovk_sellke_mpr_a(p_lv)
+      mpr   = jaspStatsNg::js_vovk_sellke_mpr(p_lv)
     )
   }
 
@@ -467,7 +467,7 @@ AnovaRepeatedMeasuresOptions <- jaspNg::jasp_options(
     form <- stats::as.formula(paste("~", paste(vars, collapse = ":")), env = baseenv())
     em <- .rm_emmeans(afex_res$fit, form, followup_type)
     pw <- suppressMessages(emmeans::contrast(em, method = "pairwise"))
-    clean_ab <- .emmeans_pairwise_labels(em, pw, vars)
+    clean_ab <- jaspStatsNg::js_emmeans_pairwise_labels(pw_obj = pw, emm_obj = em, vars = vars)
     list(
       pw       = .anova_strip_formula_envs(pw),
       clean_ab = clean_ab
@@ -697,7 +697,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
           mean_sq        = as.numeric(ms_c),
           f_val          = ti$f_val,
           p              = as.numeric(pv_c),
-          mpr            = .vovk_sellke_mpr_a(pv_c),
+          mpr            = jaspStatsNg::js_vovk_sellke_mpr(pv_c),
           eta            = e1[1L],
           partial_eta    = e2[1L],
           partial_eta_lo = e2[2L],
@@ -747,7 +747,7 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
       mean_sq        = bt$sum_sq / bt$num_df,
       f_val          = bt$f_val,
       p              = bt$p,
-      mpr            = .vovk_sellke_mpr_a(bt$p),
+      mpr            = jaspStatsNg::js_vovk_sellke_mpr(bt$p),
       eta            = e1[1L],
       partial_eta    = e2[1L],
       partial_eta_lo = e2[2L],

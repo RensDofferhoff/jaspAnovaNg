@@ -1,9 +1,5 @@
 # Shared helpers for all 7 analyses in `jaspAnovaNg` (Classical + Bayesian).
 
-.vovk_sellke_mpr_a <- function(p) {
-  jaspBayesNg::jb_vovk_sellke_mpr(p)
-}
-
 .parse_contrasts <- function(raw) {
   val <- jaspNg::jasp_unwrap_qml(raw)
   out <- list()
@@ -40,10 +36,8 @@
   as.character(unlist(val, use.names = FALSE))
 }
 
-.bt <- function(x) paste0("`", gsub("`", "", x, fixed = TRUE), "`")
-
 .term_formula_str <- function(comps) {
-  paste(vapply(comps, .bt, character(1L)), collapse = ":")
+  paste(jaspNg::jasp_backtick(comps), collapse = ":")
 }
 
 .term_display_str <- function(comps, data = NULL) {
@@ -55,51 +49,27 @@
   paste(sort(trimws(parts)), collapse = ":")
 }
 
-.anova_strip_formula_envs <- function(x, depth = 0L) {
-  if (depth > 8L || is.null(x)) return(x)
-  if (inherits(x, "formula") || inherits(x, "terms")) {
-    attr(x, ".Environment") <- baseenv()
-    if (inherits(x, "formula")) environment(x) <- baseenv()
-  }
-  if (is.call(x)) {
-    for (i in seq_along(x)) {
-      el <- x[[i]]
-      if (missing(el) || identical(el, quote(expr = ))) next
-      if (inherits(el, "formula") || inherits(el, "terms") || is.call(el)) {
-        x[[i]] <- .anova_strip_formula_envs(el, depth + 1L)
-      }
-    }
-  } else if (isS4(x)) {
+# S4-aware wrapper for emmGrid objects (`jasp_strip_model_env` skips S4 slots).
+.anova_strip_formula_envs <- function(x) {
+  if (isS4(x)) {
     for (sn in intersect(methods::slotNames(x), c("model.info", "misc"))) {
-      methods::slot(x, sn) <- .anova_strip_formula_envs(methods::slot(x, sn), depth + 1L)
+      methods::slot(x, sn) <- jaspNg::jasp_strip_model_env(methods::slot(x, sn))
     }
-  } else if (is.list(x) && !is.data.frame(x)) {
-    for (i in seq_along(x)) {
-      el <- x[[i]]
-      if (!is.null(el)) x[[i]] <- .anova_strip_formula_envs(el, depth + 1L)
-    }
-  } else if (is.data.frame(x)) {
-    mt <- attr(x, "terms")
-    if (!is.null(mt)) attr(x, "terms") <- .anova_strip_formula_envs(mt, depth + 1L)
+    return(x)
   }
-  ats <- attributes(x)
-  if (!is.null(ats)) {
-    for (nm in intersect(names(ats), c("terms", "formula", "call"))) {
-      attr(x, nm) <- .anova_strip_formula_envs(ats[[nm]], depth + 1L)
-    }
-  }
-  x
+  jaspNg::jasp_strip_model_env(x)
 }
 
 .descriptives_grouped_df <- function(y, fac_df, ci_level = 0.95) {
   if (ncol(fac_df) == 0L) {
-    ok <- is.finite(y); y <- y[ok]; n <- length(y)
-    m <- mean(y); s <- stats::sd(y); se <- s / sqrt(n)
-    tc <- if (n > 1L) stats::qt(0.5 + 0.5 * ci_level, df = n - 1L) else NA_real_
+    ms <- jaspStatsNg::js_safe_mean_and_std(y)
+    n <- ms$n; m <- ms$mean; s <- ms$sd
+    se <- if (n > 1L) s / sqrt(n) else NA_real_
+    ci <- if (n > 1L) jaspStatsNg::js_t_ci(m, se, df = n - 1L, ci_level = ci_level) else c(NA_real_, NA_real_)
     return(list(list(
       n = n, mean = m, sd = s, se = se,
-      cv = if (is.finite(m) && m != 0) s / m else NA_real_,
-      ci_lo = m - tc * se, ci_hi = m + tc * se
+      cv = if (is.finite(m) && m != 0 && is.finite(s)) s / m else NA_real_,
+      ci_lo = ci[1L], ci_hi = ci[2L]
     )))
   }
   fnames <- names(fac_df)
@@ -119,82 +89,23 @@
       mask <- mask & (as.character(fac_df[[fn]]) == lv)
       row_obj[[fn]] <- lv
     }
-    sub_y <- y[mask & is.finite(y)]
-    n <- length(sub_y)
+    ms <- jaspStatsNg::js_safe_mean_and_std(y[mask])
+    n <- ms$n
     if (n == 0L) next
-    m <- mean(sub_y)
-    s <- if (n > 1L) stats::sd(sub_y) else NA_real_
+    m <- ms$mean
+    s <- ms$sd
     se <- if (n > 1L) s / sqrt(n) else NA_real_
-    tc <- if (n > 1L) stats::qt(0.5 + 0.5 * ci_level, df = n - 1L) else NA_real_
+    ci <- if (n > 1L) jaspStatsNg::js_t_ci(m, se, df = n - 1L, ci_level = ci_level) else c(NA_real_, NA_real_)
     row_obj$n <- as.integer(n)
     row_obj$mean <- as.numeric(m)
     row_obj$sd <- as.numeric(s)
     row_obj$se <- as.numeric(se)
     row_obj$cv <- if (is.finite(m) && m != 0 && is.finite(s)) as.numeric(s / m) else NA_real_
-    row_obj$ci_lo <- if (is.finite(tc)) as.numeric(m - tc * se) else NA_real_
-    row_obj$ci_hi <- if (is.finite(tc)) as.numeric(m + tc * se) else NA_real_
+    row_obj$ci_lo <- as.numeric(ci[1L])
+    row_obj$ci_hi <- as.numeric(ci[2L])
     rows[[length(rows) + 1L]] <- row_obj
   }
   rows
-}
-
-.emmeans_grid_labels <- function(em, vars) {
-  g <- em@grid
-  vapply(seq_len(nrow(g)), function(r) {
-    vals <- vapply(vars, function(v) as.character(g[[v]][r]), character(1L))
-    paste(vals, collapse = ", ")
-  }, character(1L))
-}
-
-#' Extract clean `(contrast_a, contrast_b)` labels from `emmeans::contrast(em, "pairwise")`
-#' directly via `em@grid` + `coef(pw)` — completely avoiding `emmeans`'s numeric-level
-#' column-name prefixing (which otherwise leaks `jasp_enc_hex_*0` tokens!).
-.emmeans_pairwise_labels <- function(em, pw, vars) {
-  grid_lbls <- .emmeans_grid_labels(em, vars)
-  cmat <- tryCatch(as.data.frame(stats::coef(pw)), error = function(e) NULL)
-  n_pairs <- nrow(as.data.frame(summary(pw)))
-  out_a <- character(n_pairs)
-  out_b <- character(n_pairs)
-  if (!is.null(cmat) && ncol(cmat) >= length(vars) + n_pairs) {
-    coef_cols <- cmat[, seq.int(ncol(cmat) - n_pairs + 1L, ncol(cmat)), drop = FALSE]
-    for (r in seq_len(n_pairs)) {
-      w <- as.numeric(coef_cols[[r]])
-      ia <- which(w > 0)[1L]
-      ib <- which(w < 0)[1L]
-      out_a[r] <- if (!is.na(ia) && ia <= length(grid_lbls)) grid_lbls[ia] else ""
-      out_b[r] <- if (!is.na(ib) && ib <= length(grid_lbls)) grid_lbls[ib] else ""
-    }
-    return(list(a = out_a, b = out_b))
-  }
-  # Lexicographic fallback matching emmeans pairwise ordering
-  k <- 0L
-  m <- length(grid_lbls)
-  for (i in seq_len(m - 1L)) {
-    for (j in (i + 1L):m) {
-      k <- k + 1L
-      if (k <= n_pairs) { out_a[k] <- grid_lbls[i]; out_b[k] <- grid_lbls[j] }
-    }
-  }
-  list(a = out_a, b = out_b)
-}
-
-#' Extract clean comparison strings (`"lvl_i - lvl_1"`) from Dunnett `trt.vs.ctrl` contrast.
-.emmeans_dunnett_labels <- function(em, dn, vars) {
-  grid_lbls <- .emmeans_grid_labels(em, vars)
-  n_cmp <- nrow(as.data.frame(summary(dn)))
-  cmat <- tryCatch(as.data.frame(stats::coef(dn)), error = function(e) NULL)
-  if (!is.null(cmat) && ncol(cmat) >= length(vars) + n_cmp) {
-    coef_cols <- cmat[, seq.int(ncol(cmat) - n_cmp + 1L, ncol(cmat)), drop = FALSE]
-    return(vapply(seq_len(n_cmp), function(r) {
-      w <- as.numeric(coef_cols[[r]])
-      ia <- which(w > 0)[1L]; ib <- which(w < 0)[1L]
-      if (!is.na(ia) && !is.na(ib)) paste(grid_lbls[ia], "-", grid_lbls[ib]) else ""
-    }, character(1L)))
-  }
-  if (length(grid_lbls) >= n_cmp + 1L) {
-    return(paste(grid_lbls[seq.int(2L, n_cmp + 1L)], "-", grid_lbls[1L]))
-  }
-  as.character(as.data.frame(summary(dn))$contrast)
 }
 
 .emit_anova_common_plots <- function(report, y, fac_df, rids, y_label, data,

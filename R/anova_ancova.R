@@ -251,7 +251,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
   old_contr <- options(contrasts = c("contr.sum", "contr.poly"))
   on.exit(options(old_contr), add = TRUE)
   rhs <- paste(vapply(term_comps, .term_formula_str, character(1L)), collapse = " + ")
-  form <- stats::as.formula(paste(.bt(dep_col), "~", rhs))
+  form <- stats::as.formula(paste(jaspNg::jasp_backtick(dep_col), "~", rhs))
   if (!is.null(wls_col) && nzchar(wls_col) && wls_col %in% names(df)) {
     w_vec <- as.numeric(df[[wls_col]])
     stats::lm(form, data = df, weights = w_vec)
@@ -263,7 +263,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
 .anova_lm_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(df, dep_col, term_comps, wls_col = "") {
     fit <- .anova_fit_lm(df, dep_col, term_comps, wls_col = wls_col)
-    .anova_strip_formula_envs(jaspNg::jasp_strip_model_env(fit))
+    jaspNg::jasp_strip_model_env(fit)
   }
 
 .anova_rescale_lm <- function(fit, s) {
@@ -360,7 +360,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
 
 .anova_levene_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(fit, df_facs, fixed_factors) {
-    inter <- paste(vapply(fixed_factors, .bt, character(1L)), collapse = ":")
+    inter <- paste(jaspNg::jasp_backtick(fixed_factors), collapse = ":")
     lev_df <- df_facs
     abs_r <- abs(stats::residuals(fit))
     sc <- max(abs_r)
@@ -375,7 +375,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
       df1   = as.numeric(lv_fit[["Df"]][1L]),
       df2   = as.numeric(lv_fit[["Df"]][2L]),
       p     = p_lv,
-      mpr   = .vovk_sellke_mpr_a(p_lv)
+      mpr   = jaspStatsNg::js_vovk_sellke_mpr(p_lv)
     )
   }
 
@@ -385,7 +385,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
     yv <- as.numeric(dat[[dep_col]])
     ys <- max(abs(yv - mean(yv)))
     if (is.finite(ys) && ys > 0) dat[[dep_col]] <- (yv - mean(yv)) / ys
-    one_form <- stats::as.formula(paste(.bt(dep_col), "~", .bt(factor_col)))
+    one_form <- stats::as.formula(paste(jaspNg::jasp_backtick(dep_col), "~", jaspNg::jasp_backtick(factor_col)))
     bf <- tryCatch(onewaytests::bf.test(one_form, data = dat, verbose = FALSE), error = function(e) NULL)
     if (is.null(bf)) return(NULL)
     list(
@@ -402,7 +402,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
     yv <- as.numeric(dat[[dep_col]])
     ys <- max(abs(yv - mean(yv)))
     if (is.finite(ys) && ys > 0) dat[[dep_col]] <- (yv - mean(yv)) / ys
-    one_form <- stats::as.formula(paste(.bt(dep_col), "~", .bt(factor_col)))
+    one_form <- stats::as.formula(paste(jaspNg::jasp_backtick(dep_col), "~", jaspNg::jasp_backtick(factor_col)))
     wt <- tryCatch(stats::oneway.test(one_form, data = dat, var.equal = FALSE), error = function(e) NULL)
     if (is.null(wt)) return(NULL)
     list(
@@ -443,7 +443,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
   function(fit, lvls, v, ct) {
     cmat <- .anova_build_contrast_matrix(lvls, ct)
     if (is.null(cmat)) return(NULL)
-    em <- suppressMessages(emmeans::emmeans(fit, stats::as.formula(paste("~", .bt(v)), env = baseenv())))
+    em <- suppressMessages(emmeans::emmeans(fit, stats::as.formula(paste("~", jaspNg::jasp_backtick(v)), env = baseenv())))
     clist <- lapply(seq_len(ncol(cmat)), function(j) as.numeric(cmat[, j]))
     names(clist) <- colnames(cmat)
     ct_obj <- emmeans::contrast(em, method = clist)
@@ -458,17 +458,17 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
 
 .anova_mm_item_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(fit, vars) {
-    form <- stats::as.formula(paste("~", paste(vapply(vars, .bt, character(1L)), collapse = ":")), env = baseenv())
+    form <- stats::as.formula(paste("~", paste(jaspNg::jasp_backtick(vars), collapse = ":")), env = baseenv())
     em <- suppressMessages(emmeans::emmeans(fit, form))
     .anova_strip_formula_envs(em)
   }
 
 .anova_ph_item_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(fit, vars) {
-    form <- stats::as.formula(paste("~", paste(vapply(vars, .bt, character(1L)), collapse = ":")), env = baseenv())
+    form <- stats::as.formula(paste("~", paste(jaspNg::jasp_backtick(vars), collapse = ":")), env = baseenv())
     em <- suppressMessages(emmeans::emmeans(fit, form))
     pw <- suppressMessages(emmeans::contrast(em, method = "pairwise"))
-    clean_ab <- .emmeans_pairwise_labels(em, pw, vars)
+    clean_ab <- jaspStatsNg::js_emmeans_pairwise_labels(pw_obj = pw, emm_obj = em, vars = vars)
     list(
       em        = .anova_strip_formula_envs(em),
       pw        = .anova_strip_formula_envs(pw),
@@ -482,7 +482,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
   function(em, vars) {
     dn_obj <- tryCatch(emmeans::contrast(em, method = "trt.vs.ctrl"), error = function(e) NULL)
     if (is.null(dn_obj)) return(NULL)
-    dn_lbls <- .emmeans_dunnett_labels(em, dn_obj, vars)
+    dn_lbls <- jaspStatsNg::js_emmeans_dunnett_labels(pw_obj = dn_obj, emm_obj = em, vars = vars)
     list(
       dn_obj  = .anova_strip_formula_envs(dn_obj),
       dn_lbls = dn_lbls
@@ -805,7 +805,7 @@ AncovaOptions <- .anova_shared_option_defs(include_covariates = TRUE)
         mean_sq          = as.numeric(df_tab[i, "Mean Sq"]),
         f_val            = if (is_res) NA_real_ else as.numeric(df_tab[i, "F value"]),
         p                = p_val,
-        mpr              = if (is_res) NA_real_ else .vovk_sellke_mpr_a(p_val),
+        mpr              = if (is_res) NA_real_ else jaspStatsNg::js_vovk_sellke_mpr(p_val),
         eta              = e1[1L],
         eta_lo           = e1[2L],
         eta_hi           = e1[3L],

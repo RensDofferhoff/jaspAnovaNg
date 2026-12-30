@@ -84,7 +84,7 @@ ManovaOptions <- jaspNg::jasp_options(
           df_num    = if (is_res) NA_real_ else as.numeric(st[i, "num Df"]),
           df_den    = if (is_res) NA_real_ else as.numeric(st[i, "den Df"]),
           p         = p_val,
-          mpr       = if (is_res) NA_real_ else .vovk_sellke_mpr_a(p_val)
+          mpr       = if (is_res) NA_real_ else jaspStatsNg::js_vovk_sellke_mpr(p_val)
         )
       }
       mv_out[[tt]] <- rows
@@ -110,7 +110,7 @@ ManovaOptions <- jaspNg::jasp_options(
             mean_sq = as.numeric(df_a[i, "Mean Sq"]) * ss_mult,
             f_val   = if (is_res) NA_real_ else as.numeric(df_a[i, "F value"]),
             p       = p_val,
-            mpr     = if (is_res) NA_real_ else .vovk_sellke_mpr_a(p_val)
+            mpr     = if (is_res) NA_real_ else jaspStatsNg::js_vovk_sellke_mpr(p_val)
           )
         }
         uni_out[[nm]] <- rows
@@ -167,16 +167,8 @@ ManovaOptions <- jaspNg::jasp_options(
 
 .manova_shapiro_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(dep_mat) {
-    # Uniformly rescale only on extreme magnitudes so normal-scale oracle parity is bit-exact
-    centered <- sweep(dep_mat, 2L, colMeans(dep_mat), "-")
-    sc <- max(abs(centered))
-    dep_use <- if (is.finite(sc) && sc > 0 && (sc < 1e-3 || sc > 1e3)) dep_mat / sc else dep_mat
-    sh <- tryCatch(mvShapiroTest::mvShapiro.Test(dep_use), error = function(e) NULL)
-    if (!is.null(sh)) {
-      list(w = as.numeric(sh$statistic), p = as.numeric(sh$p.value))
-    } else {
-      list(w = NA_real_, p = NA_real_)
-    }
+    sh <- jaspStatsNg::js_multivariate_shapiro(dep_mat)
+    list(w = sh$statistic, p = sh$p.value)
   }
 
 #' Classical MANOVA (`jaspAnovaNg`).

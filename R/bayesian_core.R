@@ -125,11 +125,7 @@
       formula_str = formula_str
     )
   }
-  if (!is.null(seed) && is.finite(seed)) {
-    jaspNg::jasp_with_seed(as.integer(seed), run_bf())
-  } else {
-    run_bf()
-  }
+  jaspNg::jasp_with_optional_seed(!is.null(seed), seed, run_bf())
 }
 
 #' Per-model CAS-cached `BayesFactor::lmBF` evaluator (used only when seeded).
@@ -306,11 +302,7 @@
       resid_mat   = resid_mat
     )
   }
-  if (!is.null(seed) && is.finite(seed)) {
-    jaspNg::jasp_with_seed(as.integer(seed), run_samp())
-  } else {
-    run_samp()
-  }
+  jaspNg::jasp_with_optional_seed(!is.null(seed), seed, run_samp())
 }
 
 #' Cached posterior sampling for a single model (for BMA / SMI Posterior Summary, Gelman R², Q-Q; seeded only).
@@ -728,11 +720,7 @@
           BayesFactor::ttestBF(x = yi, y = yj, paired = FALSE, rscale = 1 / sqrt(2))
         }
       }
-      bf_obj <- if (!is.null(seed) && is.finite(seed)) {
-        jaspNg::jasp_with_seed(as.integer(seed), run_pair())
-      } else {
-        run_pair()
-      }
+      bf_obj <- jaspNg::jasp_with_optional_seed(!is.null(seed), seed, run_pair())
       rows[[length(rows) + 1L]] <- list(
         group_a   = lvls[i],
         group_b   = lvls[j],
