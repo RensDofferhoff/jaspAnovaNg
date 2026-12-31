@@ -20,12 +20,8 @@ Imports:
     jaspGraphsNg,
     jaspNg,
     jaspStatsNg,
-    matrixStats,
-    multcomp,
-    mvShapiroTest,
-    onewaytests,
-    stats,
-    utils
+    methods,
+    stats
 Suggests:
     arrow,
     jsonlite,
@@ -37,3 +33,11 @@ Remotes:
     RensDofferhoff/jaspGraphsNg,
     RensDofferhoff/jaspBayesNg,
     RensDofferhoff/jaspStatsNg
+Collate:
+    'common.R'
+    'anova_ancova.R'
+    'rm_anova.R'
+    'manova.R'
+    'bayesian_core.R'
+    'bayesian.R'
+    'zzz.R'
