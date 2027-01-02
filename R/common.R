@@ -384,6 +384,83 @@
   rows
 }
 
+#' Cousineau-Morey within-subject cell descriptives matching Classic `jaspTTests::.summarySEwithin`.
+.descriptives_grouped_within_df <- function(y, fac_df, plot_vars, within_vars, between_vars,
+                                            subject_ids, ci_level = 0.95, use_pooled_se = FALSE) {
+  y_num <- as.numeric(y)
+  if (length(y_num) == 0L || length(plot_vars) == 0L || length(within_vars) == 0L) {
+    return(.descriptives_grouped_df(y_num, fac_df[, plot_vars, drop = FALSE], ci_level = ci_level))
+  }
+  ok <- is.finite(y_num)
+  if (!any(ok)) return(list())
+
+  y_ok <- y_num[ok]
+  subj_ok <- as.character(subject_ids)[ok]
+  fac_ok <- fac_df[ok, plot_vars, drop = FALSE]
+
+  max_abs <- max(abs(y_ok))
+  y_scale <- if (is.finite(max_abs) && (max_abs >= 1e100 || (max_abs > 0 && max_abs <= 1e-100))) max_abs else 1.0
+  y_s <- if (y_scale != 1.0) y_ok / y_scale else y_ok
+
+  # Subject means across all RM observations grouped by (subject, between_vars)
+  if (length(between_vars) > 0L) {
+    s_key <- do.call(paste, c(list(subj_ok), lapply(between_vars, function(bv) as.character(fac_ok[[bv]])), list(sep = "\x1f")))
+  } else {
+    s_key <- subj_ok
+  }
+  subj_means <- stats::ave(y_s, s_key, FUN = mean)
+  y_norm_s <- y_s - subj_means + mean(y_s)
+
+  if (isTRUE(use_pooled_se)) {
+    c_key <- do.call(paste, c(list(subj_ok), lapply(plot_vars, function(pv) as.character(fac_ok[[pv]])), list(sep = "\x1f")))
+    first_idx <- !duplicated(c_key)
+    y_cell_raw <- tapply(y_ok, c_key, mean)
+    y_cell_norm <- tapply(y_norm_s, c_key, mean)
+    keep_keys <- c_key[first_idx]
+    y_ok <- as.numeric(y_cell_raw[keep_keys])
+    y_norm_s <- as.numeric(y_cell_norm[keep_keys])
+    fac_ok <- fac_ok[first_idx, , drop = FALSE]
+  }
+
+  lvls_list <- stats::setNames(
+    lapply(plot_vars, function(fn) jaspNg::jasp_factor_levels(fac_df[[fn]], observed_only = TRUE)),
+    plot_vars
+  )
+  grid <- .jasp_expand_grid(lvls_list)
+
+  # Match Classic .summarySEwithin: product of distinct observed levels across within_vars
+  n_within_groups <- 1.0
+  for (wv in within_vars) {
+    n_obs_w <- length(unique(as.character(fac_ok[[wv]])))
+    n_within_groups <- n_within_groups * max(1.0, as.numeric(n_obs_w))
+  }
+  morey_cf <- if (n_within_groups > 1.0) sqrt(n_within_groups / (n_within_groups - 1.0)) else 1.0
+
+  rows <- list()
+  for (r in seq_len(nrow(grid))) {
+    mask <- rep(TRUE, length(y_ok))
+    row_obj <- list()
+    for (fn in plot_vars) {
+      lv <- as.character(grid[[fn]][r])
+      mask <- mask & (as.character(fac_ok[[fn]]) == lv)
+      row_obj[[fn]] <- lv
+    }
+    n <- sum(mask)
+    if (n == 0L) next
+    m <- jaspStatsNg::js_safe_mean(y_ok[mask])
+    sd_norm <- if (n > 1L) stats::sd(y_norm_s[mask]) * y_scale * morey_cf else NA_real_
+    se <- if (n > 1L && is.finite(sd_norm)) sd_norm / sqrt(n) else NA_real_
+    ci <- if (n > 1L && is.finite(se)) jaspStatsNg::js_t_ci(m, se, df = n - 1L, ci_level = ci_level) else c(NA_real_, NA_real_)
+    st <- list(
+      n = as.integer(n), mean = as.numeric(m), sd = as.numeric(sd_norm), se = as.numeric(se),
+      cv = if (is.finite(m) && m != 0 && is.finite(sd_norm)) as.numeric(sd_norm / m) else NA_real_,
+      ci_lo = as.numeric(ci[1L]), ci_hi = as.numeric(ci[2L])
+    )
+    rows[[length(rows) + 1L]] <- c(row_obj, st)
+  }
+  rows
+}
+
 # ---- Shared table emitters (pure formatting over cached step results) ----
 
 .emit_descriptives_table <- function(report, y, fac_df, disp_fn, title, ci_level = NULL) {
@@ -629,10 +706,15 @@
 .emit_anova_common_plots <- function(report, y, fac_df, rids, y_label, data,
                                      desc_x = NULL, desc_lines = NULL, desc_sep = NULL,
                                      desc_ci = TRUE, desc_err_type = "ci", desc_ci_lvl = 0.95,
-                                     bar_x = NULL, bar_sep = NULL, bar_err = FALSE, bar_err_type = "ci", bar_ci_lvl = 0.95, bar_zero = TRUE,
+                                     desc_normalize = TRUE, desc_pooled_se = FALSE,
+                                     bar_x = NULL, bar_sep = NULL, bar_err = FALSE, bar_err_type = "ci",
+                                     bar_ci_lvl = 0.95, bar_zero = TRUE,
+                                     bar_normalize = TRUE, bar_pooled_se = FALSE,
                                      rc_x = NULL, rc_sep = NULL, rc_horiz = FALSE, rc_y_label = NULL,
-                                     qq_plot = FALSE, resid_vec = NULL, qq_ci_lvl = NULL) {
+                                     qq_plot = FALSE, resid_vec = NULL, qq_ci_lvl = NULL,
+                                     subject_ids = NULL, within_factors = character(0)) {
   disp <- function(nm) tryCatch(data$display_name(nm), error = function(e) nm)
+  has_subj <- !is.null(subject_ids) && length(subject_ids) == length(y)
 
   make_slices <- function(sep_col, exclude_cols) {
     if (!is.null(sep_col) && nzchar(sep_col) && (sep_col %in% names(fac_df)) && !(sep_col %in% exclude_cols)) {
@@ -643,11 +725,12 @@
         list(
           id_for       = function(base) jaspNg::jasp_safe_slug_id(base, lv, idx = i),
           title_suffix = sprintf(" (%s: %s)", sep_lbl, lv),
+          sep_lv       = lv,
           mask         = as.character(fac_df[[sep_col]]) == lv
         )
       })
     } else {
-      list(list(id_for = function(base) base, title_suffix = "", mask = rep(TRUE, length(y))))
+      list(list(id_for = function(base) base, title_suffix = "", sep_lv = NULL, mask = rep(TRUE, length(y))))
     }
   }
 
@@ -655,11 +738,28 @@
   if (!is.null(desc_x) && nzchar(desc_x) && desc_x %in% names(fac_df)) {
     has_lines <- !is.null(desc_lines) && nzchar(desc_lines) && desc_lines %in% names(fac_df) && !identical(desc_lines, desc_x)
     use_facs <- if (has_lines) c(desc_x, desc_lines) else desc_x
+    sep_active <- if (!is.null(desc_sep) && nzchar(desc_sep) && (desc_sep %in% names(fac_df)) && !(desc_sep %in% use_facs)) desc_sep else ""
+    plot_vars <- if (nzchar(sep_active)) c(use_facs, sep_active) else use_facs
+    within_in_plot <- plot_vars[plot_vars %in% within_factors]
+    between_in_plot <- plot_vars[!(plot_vars %in% within_factors)]
+    use_within_desc <- has_subj && isTRUE(desc_normalize) && length(within_in_plot) > 0L
+    all_desc_rows <- if (use_within_desc) {
+      .descriptives_grouped_within_df(
+        y, fac_df, plot_vars, within_in_plot, between_in_plot,
+        subject_ids = subject_ids, ci_level = desc_ci_lvl, use_pooled_se = isTRUE(desc_pooled_se)
+      )
+    } else NULL
     slices <- make_slices(desc_sep, use_facs)
     err_lbl <- if (identical(desc_err_type, "se")) "SE" else sprintf("%d%% CI", as.integer(round(desc_ci_lvl * 100)))
 
     for (sl in slices) {
-      rows <- .descriptives_grouped_df(y[sl$mask], fac_df[sl$mask, use_facs, drop = FALSE], ci_level = desc_ci_lvl)
+      rows <- if (!is.null(all_desc_rows)) {
+        if (nzchar(sep_active) && !is.null(sl$sep_lv)) {
+          Filter(function(r) identical(as.character(r[[sep_active]]), as.character(sl$sep_lv)), all_desc_rows)
+        } else all_desc_rows
+      } else {
+        .descriptives_grouped_df(y[sl$mask], fac_df[sl$mask, use_facs, drop = FALSE], ci_level = desc_ci_lvl)
+      }
       if (length(rows) == 0L) next
       est <- vapply(rows, `[[`, numeric(1L), "mean")
       if (!has_lines) {
@@ -703,11 +803,28 @@
 
   # 2. Bar plot(s)
   if (!is.null(bar_x) && nzchar(bar_x) && bar_x %in% names(fac_df)) {
+    bar_sep_active <- if (!is.null(bar_sep) && nzchar(bar_sep) && (bar_sep %in% names(fac_df)) && !identical(bar_sep, bar_x)) bar_sep else ""
+    bar_plot_vars <- if (nzchar(bar_sep_active)) c(bar_x, bar_sep_active) else bar_x
+    bar_within_in_plot <- bar_plot_vars[bar_plot_vars %in% within_factors]
+    bar_between_in_plot <- bar_plot_vars[!(bar_plot_vars %in% within_factors)]
+    use_within_bar <- has_subj && isTRUE(bar_normalize) && length(bar_within_in_plot) > 0L
+    all_bar_rows <- if (use_within_bar) {
+      .descriptives_grouped_within_df(
+        y, fac_df, bar_plot_vars, bar_within_in_plot, bar_between_in_plot,
+        subject_ids = subject_ids, ci_level = bar_ci_lvl, use_pooled_se = isTRUE(bar_pooled_se)
+      )
+    } else NULL
     bar_int_lbl <- if (isTRUE(bar_err)) {
       if (identical(bar_err_type, "se")) "\u00B1 1 SE" else sprintf("%d%% CI", as.integer(round(bar_ci_lvl * 100)))
     } else ""
     for (sl in make_slices(bar_sep, bar_x)) {
-      rows <- .descriptives_grouped_df(y[sl$mask], fac_df[sl$mask, bar_x, drop = FALSE], ci_level = bar_ci_lvl)
+      rows <- if (!is.null(all_bar_rows)) {
+        if (nzchar(bar_sep_active) && !is.null(sl$sep_lv)) {
+          Filter(function(r) identical(as.character(r[[bar_sep_active]]), as.character(sl$sep_lv)), all_bar_rows)
+        } else all_bar_rows
+      } else {
+        .descriptives_grouped_df(y[sl$mask], fac_df[sl$mask, bar_x, drop = FALSE], ci_level = bar_ci_lvl)
+      }
       if (length(rows) == 0L) next
       est <- vapply(rows, `[[`, numeric(1L), "mean")
       lo <- if (isTRUE(bar_err)) { if (identical(bar_err_type, "se")) est - vapply(rows, `[[`, numeric(1L), "se") else vapply(rows, `[[`, numeric(1L), "ci_lo") } else NULL

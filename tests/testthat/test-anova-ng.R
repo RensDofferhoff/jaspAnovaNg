@@ -808,3 +808,40 @@ test_that("Seeded 2-level AnovaBayesian computes true joint Gelman R^2 without C
     expect_equal(dens_df$density[1L], 0.0)
   }
 })
+
+test_that("Wave 7: RM ANOVA descriptives plot uses Cousineau-Morey within-subject CI matching Classic", {
+  set.seed(701L)
+  n_s <- 24L
+  subj_eff <- stats::rnorm(n_s, 30.0, 5.0)
+  df_rm <- data.frame(
+    cA_t1 = subj_eff + stats::rnorm(n_s, 0.0, 0.8),
+    cA_t2 = subj_eff + 1.5 + stats::rnorm(n_s, 0.0, 0.8),
+    cB_t1 = subj_eff + 1.2 + stats::rnorm(n_s, 0.0, 0.8),
+    cB_t2 = subj_eff + 6.0 + stats::rnorm(n_s, 0.0, 0.8)
+  )
+  base_opts <- list(
+    repeatedMeasuresFactors = list(
+      list(name = "Condition", levels = list("CondA", "CondB")),
+      list(name = "Time", levels = list("T1", "T2"))
+    ),
+    repeatedMeasuresCells = list("cA_t1", "cA_t2", "cB_t1", "cB_t2"),
+    withinModelTerms = list(
+      list(components = list("Condition")),
+      list(components = list("Time")),
+      list(components = list("Condition", "Time"))
+    ),
+    descriptivePlotHorizontalAxis = "Time",
+    descriptivePlotSeparateLines = "Condition",
+    descriptivePlotErrorBar = TRUE
+  )
+  r_norm <- jaspNg::jasp_test_run(jaspAnovaNg::AnovaRepeatedMeasures, df_rm,
+                                  c(base_opts, list(normalizeErrorBarsDescriptives = TRUE)))
+  r_raw  <- jaspNg::jasp_test_run(jaspAnovaNg::AnovaRepeatedMeasures, df_rm,
+                                  c(base_opts, list(normalizeErrorBarsDescriptives = FALSE)))
+  d_norm <- r_norm$plot("plots/descriptives")$spec$layer[[1L]]$data$values
+  d_raw  <- r_raw$plot("plots/descriptives")$spec$layer[[1L]]$data$values
+  expect_equal(d_norm$estimate, d_raw$estimate, tolerance = 1e-12)
+  hw_norm <- 0.5 * (d_norm$ci_hi - d_norm$ci_lo)
+  hw_raw  <- 0.5 * (d_raw$ci_hi - d_raw$ci_lo)
+  expect_lt(max(hw_norm), 0.35 * min(hw_raw))
+})

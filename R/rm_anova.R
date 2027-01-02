@@ -679,13 +679,18 @@ AnovaRepeatedMeasures <- jaspNg::jasp_analysis(
     desc_x = map_axis(opts$descriptive_plot_horizontal_axis), desc_lines = map_axis(opts$descriptive_plot_separate_lines),
     desc_sep = map_axis(opts$descriptive_plot_separate_plot), desc_ci = isTRUE(opts$descriptive_plot_error_bar),
     desc_err_type = opts$descriptive_plot_error_bar_type, desc_ci_lvl = opts$descriptive_plot_ci_level,
+    desc_normalize = isTRUE(opts$normalize_error_bars_descriptives),
+    desc_pooled_se = isTRUE(opts$descriptive_plot_error_bar_pooled),
     bar_x = map_axis(opts$bar_plot_horizontal_axis), bar_sep = map_axis(opts$bar_plot_separate_plots),
     bar_err = isTRUE(opts$bar_plot_error_bars), bar_err_type = opts$bar_plot_error_bar_type,
     bar_ci_lvl = opts$bar_plot_ci_interval, bar_zero = isTRUE(opts$bar_plot_horizontal_zero_fix),
+    bar_normalize = isTRUE(opts$normalize_error_bars_barplot),
+    bar_pooled_se = isTRUE(opts$use_pooled_stand_error_ci_two),
     rc_x = map_axis(opts$rain_cloud_horizontal_axis), rc_sep = map_axis(opts$rain_cloud_separate_plots),
     rc_horiz = isTRUE(opts$rain_cloud_horizontal_display), rc_y_label = opts$rain_cloud_y_axis_label,
     qq_plot = isTRUE(opts$qq_plot), resid_vec = rm_tabs$resid_vec,
-    qq_ci_lvl = if (isTRUE(opts$qq_plot_ci)) opts$qq_plot_ci_level else NULL
+    qq_ci_lvl = if (isTRUE(opts$qq_plot_ci)) opts$qq_plot_ci_level else NULL,
+    subject_ids = long_df$subject, within_factors = rm_info$rm_safe
   )
 
   report
