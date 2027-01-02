@@ -768,3 +768,43 @@ test_that("Consolidated jaspNg/jaspBayesNg APIs: opt_ci, opt_proportion, and opt
   expect_equal(sum(p_m_data), 1.0, tolerance = 1e-6)
   expect_true(any(grepl("Null model \\(incl\\. f1\\)", vapply(mc_rows, `[[`, character(1L), "model"))))
 })
+
+test_that("Seeded 2-level AnovaBayesian computes true joint Gelman R^2 without Classic 0.99 seed-reset collapse", {
+  set.seed(605L)
+  df <- data.frame(
+    y = c(stats::rnorm(24L, 98.5, 11.8), stats::rnorm(24L, 111.7, 11.8)),
+    arm = factor(rep(c("Zebra", "Alpha"), each = 24L), levels = c("Zebra", "Alpha"))
+  )
+  res <- jaspNg::jasp_test_run(
+    jaspAnovaNg::AnovaBayesian, df,
+    list(
+      dependent = "y",
+      fixedFactors = list("arm"),
+      modelTerms = list(list(components = list("arm"), isNuisance = FALSE)),
+      criTable = TRUE,
+      rsqPlot = TRUE,
+      samplingMethodNumericAccuracy = "manual",
+      samplesNumericAccuracy = 1000L,
+      samplingMethodMCMC = "manual",
+      samplesMCMC = 400L,
+      setSeed = TRUE,
+      seed = 605L
+    ),
+    encoded = TRUE
+  )
+  jaspNg::expect_valid_document(res$document)
+  jaspNg::expect_no_leaked_tokens(res$document, check_ids = TRUE)
+
+  r2_row <- res$table("posterior_rsq")$rows[[1L]]
+  expect_true(r2_row$ci_lo < r2_row$mean && r2_row$mean < r2_row$ci_hi)
+  # Classic 0.99 collapsed CrI width to ~0.004 via repeated .setSeedJASP inside loop; true width > 0.15
+  expect_gt(r2_row$ci_hi - r2_row$ci_lo, 0.15)
+
+  r2_plot <- res$plot("plots/rsq")
+  dens_df <- r2_plot$spec$layer[[1L]]$data$values
+  peak_d <- max(dens_df$density)
+  expect_true(peak_d > 1.5 && peak_d < 15.0)
+  if (dens_df$x[1L] <= 1e-6) {
+    expect_equal(dens_df$density[1L], 0.0)
+  }
+})
